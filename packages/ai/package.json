@@ -1,0 +1,24 @@
+{
+  "name": "@codezap/ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "echo ai: no lint",
+    "build": "echo ai: source-only"
+  },
+  "dependencies": {
+    "@codezap/database": "*",
+    "@codezap/shared": "*",
+    "drizzle-orm": "^0.45.4"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

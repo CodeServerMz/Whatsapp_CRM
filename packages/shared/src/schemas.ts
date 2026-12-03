@@ -1,0 +1,207 @@
+import { z } from "zod";
+import {
+  AGENT_MODES,
+  AGENT_STATUSES,
+  CONVERSATION_STATUSES,
+  DOCUMENT_SOURCE_TYPES,
+  FEEDBACK_RATINGS,
+  PLAYBOOK_STATUSES,
+  USER_ROLES,
+} from "./constants.js";
+
+const id = z.string().uuid();
+
+export const loginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(6),
+});
+
+export const registerTenantSchema = z.object({
+  companyName: z.string().min(2).max(120),
+  slug: z
+    .string()
+    .min(2)
+    .max(60)
+    .regex(/^[a-z0-9-]+$/, "Use apenas letras minúsculas, números e hífen"),
+  name: z.string().min(2).max(120),
+  email: z.string().email(),
+  password: z.string().min(6).max(128),
+});
+
+export const createUserSchema = z.object({
+  name: z.string().min(2).max(120),
+  email: z.string().email(),
+  password: z.string().min(6).max(128),
+  role: z.enum(USER_ROLES).default("agent"),
+});
+
+export const contactCreateSchema = z.object({
+  phone: z.string().min(5).max(30),
+  name: z.string().max(120).optional().nullable(),
+  email: z.string().email().optional().nullable(),
+  tags: z.array(z.string()).default([]),
+  customFields: z.record(z.string(), z.unknown()).default({}),
+  optOut: z.boolean().default(false),
+});
+
+export const contactUpdateSchema = contactCreateSchema.partial();
+
+export const conversationUpdateSchema = z.object({
+  status: z.enum(CONVERSATION_STATUSES).optional(),
+  assignedUserId: id.nullable().optional(),
+  aiEnabled: z.boolean().optional(),
+  botPausedUntil: z.coerce.date().nullable().optional(),
+});
+
+export const sendMessageSchema = z.object({
+  body: z.string().min(1).max(4096),
+  replyToId: id.optional().nullable(),
+});
+
+export const agentCreateSchema = z.object({
+  name: z.string().min(2).max(120),
+  description: z.string().max(500).optional().nullable(),
+  model: z.string().min(1).default("qwen2.5:1.5b-instruct"),
+  temperature: z.number().min(0).max(2).default(0.3),
+  maxTokens: z.number().int().min(64).max(8192).default(600),
+  systemPrompt: z.string().max(20000).default(""),
+  persona: z
+    .object({
+      tone: z.string().default("simpático e profissional"),
+      language: z.string().default("pt-MZ"),
+      greeting: z.string().default("Olá! Como posso ajudar?"),
+      signature: z.string().default(""),
+      restrictions: z.string().default(""),
+    })
+    .prefault({}),
+  mode: z.enum(AGENT_MODES).default("approve"),
+  status: z.enum(AGENT_STATUSES).default("active"),
+  handoffRules: z.string().max(5000).default(""),
+  guardrails: z.string().max(5000).default(""),
+  knowledgeBaseIds: z.array(id).default([]),
+  playbookIds: z.array(id).default([]),
+  isDefault: z.boolean().default(false),
+});
+
+export const agentUpdateSchema = z.object({
+  name: z.string().min(2).max(120).optional(),
+  description: z.string().max(500).optional().nullable(),
+  model: z.string().min(1).optional(),
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().int().min(64).max(8192).optional(),
+  systemPrompt: z.string().max(20000).optional(),
+  persona: z
+    .object({
+      tone: z.string().optional(),
+      language: z.string().optional(),
+      greeting: z.string().optional(),
+      signature: z.string().optional(),
+      restrictions: z.string().optional(),
+    })
+    .optional(),
+  mode: z.enum(AGENT_MODES).optional(),
+  status: z.enum(AGENT_STATUSES).optional(),
+  handoffRules: z.string().max(5000).optional(),
+  guardrails: z.string().max(5000).optional(),
+  knowledgeBaseIds: z.array(id).optional(),
+  playbookIds: z.array(id).optional(),
+  isDefault: z.boolean().optional(),
+});
+
+export const agentTestSchema = z.object({
+  message: z.string().min(1).max(4000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string(),
+      }),
+    )
+    .max(30)
+    .default([]),
+});
+
+export const knowledgeBaseCreateSchema = z.object({
+  name: z.string().min(2).max(120),
+  description: z.string().max(500).optional().nullable(),
+});
+
+export const knowledgeDocumentCreateSchema = z.object({
+  title: z.string().min(1).max(200),
+  content: z.string().min(1),
+  sourceType: z.enum(DOCUMENT_SOURCE_TYPES).default("text"),
+  sourceUrl: z.string().url().optional().nullable(),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const faqCreateSchema = z.object({
+  question: z.string().min(2).max(1000),
+  answer: z.string().min(1).max(8000),
+  knowledgeBaseId: id.optional().nullable(),
+  agentId: id.optional().nullable(),
+});
+
+export const feedbackCreateSchema = z.object({
+  messageId: id,
+  rating: z.enum(FEEDBACK_RATINGS),
+  correctedResponse: z.string().max(8000).optional().nullable(),
+  notes: z.string().max(2000).optional().nullable(),
+});
+
+export const promoteFeedbackSchema = z.object({
+  learningExample: z.boolean().default(true),
+  faq: z.boolean().default(false),
+  knowledgeBaseId: id.optional().nullable(),
+});
+
+export const playbookCreateSchema = z.object({
+  name: z.string().min(2).max(120),
+  description: z.string().max(500).optional().nullable(),
+  status: z.enum(PLAYBOOK_STATUSES).default("draft"),
+  triggerType: z.enum(["keyword", "intent", "manual"]).default("keyword"),
+  triggerValue: z.string().max(500).default(""),
+  definition: z
+    .object({
+      steps: z
+        .array(
+          z.object({
+            id: z.string(),
+            type: z.enum(["message", "question", "collect", "handoff", "end"]),
+            prompt: z.string().default(""),
+            field: z.string().optional(),
+            options: z.array(z.string()).default([]),
+          }),
+        )
+        .default([]),
+    })
+    .default({ steps: [] }),
+});
+
+export const playbookUpdateSchema = playbookCreateSchema.partial();
+
+export const wahaSessionCreateSchema = z.object({
+  label: z.string().min(1).max(120),
+  isDefault: z.boolean().default(false),
+});
+
+export const wahaPairingCodeSchema = z.object({
+  phoneNumber: z
+    .string()
+    .trim()
+    .min(8)
+    .max(25)
+    .regex(/^\+?[\d\s()-]+$/, "Indica um número de telefone válido"),
+});
+
+export const tenantSettingsSchema = z.object({
+  name: z.string().min(2).max(120).optional(),
+  aiModel: z.string().optional(),
+  aiEmbeddingModel: z.string().optional(),
+  autoReply: z.boolean().optional(),
+  defaultMode: z.enum(AGENT_MODES).optional(),
+  timezone: z.string().optional(),
+});
+
+export type LoginInput = z.infer<typeof loginSchema>;
+export type RegisterTenantInput = z.infer<typeof registerTenantSchema>;
+export type AgentCreateInput = z.infer<typeof agentCreateSchema>;

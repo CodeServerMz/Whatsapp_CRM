@@ -1,0 +1,64 @@
+name: codezapcrm
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: codezap-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-codezap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-codezap}
+      POSTGRES_DB: ${POSTGRES_DB:-codezap}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - codezap-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-codezap} -d ${POSTGRES_DB:-codezap}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: codezap-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - codezap-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: codezap-waha
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      WHATSAPP_API_KEY: ${WAHA_API_KEY:-codezap-waha-key}
+      WAHA_API_KEY: ${WAHA_API_KEY:-codezap-waha-key}
+      WHATSAPP_DEFAULT_ENGINE: ${WAHA_DEFAULT_ENGINE:-NOWEB}
+      WAHA_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
+      WAHA_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-codezap}
+      WHATSAPP_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
+      WHATSAPP_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-codezap}
+    volumes:
+      - codezap-waha:/app/.sessions
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  codezap-postgres:
+  codezap-redis:
+  codezap-waha:

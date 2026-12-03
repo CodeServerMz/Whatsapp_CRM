@@ -1,0 +1,38 @@
+{
+  "name": "codezap-crm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CodeZapCRM - CRM multi-tenant para WhatsApp com agentes de IA (WAHA + Ollama)",
+  "packageManager": "npm@12.0.1",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "dev:api": "npm run dev --workspace @codezap/api",
+    "dev:worker": "npm run dev --workspace @codezap/worker",
+    "dev:web": "npm run dev --workspace @codezap/web",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "db:generate": "npm run generate --workspace @codezap/database",
+    "db:migrate": "npm run migrate --workspace @codezap/database",
+    "db:push": "npm run push --workspace @codezap/database",
+    "db:seed": "npm run seed --workspace @codezap/database",
+    "db:studio": "npm run studio --workspace @codezap/database",
+    "infra:up": "docker compose -f infrastructure/docker/docker-compose.dev.yml --env-file .env up -d",
+    "infra:down": "docker compose -f infrastructure/docker/docker-compose.dev.yml --env-file .env down",
+    "infra:logs": "docker compose -f infrastructure/docker/docker-compose.dev.yml --env-file .env logs -f",
+    "setup": "bash scripts/setup-dev.sh"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2",
+    "@types/node": "^22.10.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
