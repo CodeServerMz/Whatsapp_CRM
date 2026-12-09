@@ -23,6 +23,9 @@ import webhookRoutes from "./routes/webhooks.js";
 import analyticsRoutes from "./routes/analytics.js";
 import eventRoutes from "./routes/events.js";
 import healthRoutes from "./routes/health.js";
+import { recordAudit } from "./lib/audit.js";
+
+const AUDITED_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
 export async function buildServer() {
   const app = Fastify({
@@ -55,7 +58,7 @@ export async function buildServer() {
   );
 
   await app.register(cors, {
-    origin: [env.webPublicUrl, "http://localhost:5173", "http://127.0.0.1:5173"],
+    origin: env.corsOrigins,
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
@@ -75,6 +78,37 @@ export async function buildServer() {
     decorateReply: false,
   });
   await app.register(authPlugin);
+
+  // Auditoria de mutações autenticadas bem-sucedidas. O registo é genérico
+  // (método + rota + id) para cobrir todas as rotas atuais e futuras; login e
+  // registo são auditados explicitamente na rota de auth.
+  app.addHook("onResponse", async (request, reply) => {
+    if (!AUDITED_METHODS.has(request.method)) return;
+    const auth = request.authUser;
+    if (!auth) return;
+    if (reply.statusCode >= 400) return;
+
+    const path = request.url.split("?")[0] ?? request.url;
+    if (path.startsWith("/auth/") || path.startsWith("/webhooks/")) return;
+
+    const route = request.routeOptions?.url ?? path;
+    const params = (request.params ?? {}) as Record<string, unknown>;
+    const entityId =
+      typeof params.id === "string" ? params.id : null;
+
+    await recordAudit(request, {
+      tenantId: auth.tenantId,
+      userId: auth.sub,
+      action: `${request.method} ${route}`,
+      entity: route.split("/")[1] || null,
+      entityId,
+      metadata: {
+        method: request.method,
+        route,
+        statusCode: reply.statusCode,
+      },
+    });
+  });
 
   app.setErrorHandler((error, request, reply) => {
     const err = error as Error & {

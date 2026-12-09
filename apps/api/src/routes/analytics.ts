@@ -51,6 +51,7 @@ export default async function analyticsRoutes(app: FastifyInstance) {
       WHERE out.tenant_id = ${tenantId}
         AND out.direction = 'outbound'
         AND out.author IN ('bot', 'agent')
+        AND out.status NOT IN ('draft', 'failed')
     `);
     const responseRows = Array.isArray(responseResult)
       ? (responseResult as Record<string, unknown>[])

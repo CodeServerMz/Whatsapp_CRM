@@ -8,6 +8,7 @@ import {
 } from "@codezap/shared";
 import { waha, WahaError } from "@codezap/waha";
 import { AppError, notFound } from "../lib/errors.js";
+import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 
 function extractEngine(session: {
   engine?: Record<string, unknown> | string;
@@ -113,6 +114,10 @@ export default async function wahaRoutes(app: FastifyInstance) {
         const remote = await waha.createSession({
           name: wahaSessionName,
           metadata: { tenantId, localSessionId: session.id },
+          // Ativa o store do NOWEB para podermos importar o histórico.
+          nowebStore: input.syncHistory
+            ? { enabled: true, fullSync: input.fullSync }
+            : undefined,
         });
         const engine = extractEngine(remote);
         if (engine && engine !== session.engine) {
@@ -131,53 +136,57 @@ export default async function wahaRoutes(app: FastifyInstance) {
     },
   );
 
-  app.get("/sessions/:id/qr", async (request) => {
-    const tenantId = request.authUser!.tenantId;
-    const { id } = request.params as { id: string };
-    const session = await findSession(tenantId, id);
+  app.get(
+    "/sessions/:id/qr",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
+      const tenantId = request.authUser!.tenantId;
+      const { id } = request.params as { id: string };
+      const session = await findSession(tenantId, id);
 
-    try {
-      const remote = await ensureSessionReady(session.wahaSessionName);
-      const [updated] = await db
-        .update(whatsappSessions)
-        .set({
-          status: remote.status ?? "UNKNOWN",
-          engine: extractEngine(remote) ?? session.engine,
-          lastStatusAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(whatsappSessions.id, id))
-        .returning();
+      try {
+        const remote = await ensureSessionReady(session.wahaSessionName);
+        const [updated] = await db
+          .update(whatsappSessions)
+          .set({
+            status: remote.status ?? "UNKNOWN",
+            engine: extractEngine(remote) ?? session.engine,
+            lastStatusAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(whatsappSessions.id, id))
+          .returning();
 
-      if (remote.status === "WORKING") {
+        if (remote.status === "WORKING") {
+          return {
+            status: remote.status,
+            mimetype: null,
+            base64: null,
+            dataUrl: null,
+            session: updated,
+          };
+        }
+
+        if (remote.status !== "SCAN_QR_CODE") {
+          throw new AppError(
+            `O WAHA não está pronto para gerar o QR (estado: ${remote.status ?? "UNKNOWN"}). Tenta novamente.`,
+            502,
+          );
+        }
+
+        const qr = await waha.getQr(session.wahaSessionName);
         return {
           status: remote.status,
-          mimetype: null,
-          base64: null,
-          dataUrl: null,
+          mimetype: qr.mimetype,
+          base64: qr.data,
+          dataUrl: `data:${qr.mimetype};base64,${qr.data}`,
           session: updated,
         };
+      } catch (error) {
+        handleWahaError(error);
       }
-
-      if (remote.status !== "SCAN_QR_CODE") {
-        throw new AppError(
-          `O WAHA não está pronto para gerar o QR (estado: ${remote.status ?? "UNKNOWN"}). Tenta novamente.`,
-          502,
-        );
-      }
-
-      const qr = await waha.getQr(session.wahaSessionName);
-      return {
-        status: remote.status,
-        mimetype: qr.mimetype,
-        base64: qr.data,
-        dataUrl: `data:${qr.mimetype};base64,${qr.data}`,
-        session: updated,
-      };
-    } catch (error) {
-      handleWahaError(error);
-    }
-  });
+    },
+  );
 
   app.post(
     "/sessions/:id/pairing-code",
@@ -254,71 +263,122 @@ export default async function wahaRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post("/sessions/:id/start", async (request) => {
-    const tenantId = request.authUser!.tenantId;
-    const { id } = request.params as { id: string };
-    const session = await findSession(tenantId, id);
-    try {
-      const remote = await waha.getSession(session.wahaSessionName);
-      if (remote.status === "FAILED") {
-        await waha.restartSession(session.wahaSessionName);
-      } else {
-        await waha.startSession(session.wahaSessionName);
+  // Importa o histórico de chats/mensagens a partir do store da WAHA.
+  app.post(
+    "/sessions/:id/sync-history",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
+      const tenantId = request.authUser!.tenantId;
+      const { id } = request.params as { id: string };
+      const session = await findSession(tenantId, id);
+      const body = (request.body ?? {}) as {
+        chatsLimit?: number;
+        messagesPerChat?: number;
+      };
+
+      if (session.status !== "WORKING") {
+        throw new AppError(
+          "A sessão tem de estar ligada (WORKING) para importar o histórico",
+          409,
+        );
       }
-      return { ok: true };
-    } catch (error) {
-      handleWahaError(error);
-    }
-  });
 
-  app.post("/sessions/:id/stop", async (request) => {
-    const tenantId = request.authUser!.tenantId;
-    const { id } = request.params as { id: string };
-    const session = await findSession(tenantId, id);
-    try {
-      await waha.stopSession(session.wahaSessionName);
-      await db
-        .update(whatsappSessions)
-        .set({ status: "STOPPED", updatedAt: new Date() })
-        .where(eq(whatsappSessions.id, id));
-      return { ok: true };
-    } catch (error) {
-      handleWahaError(error);
-    }
-  });
+      await enqueue(
+        QUEUE_NAMES.historySync,
+        {
+          sessionId: session.id,
+          tenantId,
+          chatsLimit: body.chatsLimit,
+          messagesPerChat: body.messagesPerChat,
+        },
+        { jobId: `history-${session.id}-${Date.now()}` },
+      );
 
-  app.post("/sessions/:id/restart", async (request) => {
-    const tenantId = request.authUser!.tenantId;
-    const { id } = request.params as { id: string };
-    const session = await findSession(tenantId, id);
-    try {
-      await waha.restartSession(session.wahaSessionName);
-      return { ok: true };
-    } catch (error) {
-      handleWahaError(error);
-    }
-  });
+      return reply.code(202).send({ queued: true });
+    },
+  );
 
-  app.post("/sessions/:id/logout", async (request) => {
-    const tenantId = request.authUser!.tenantId;
-    const { id } = request.params as { id: string };
-    const session = await findSession(tenantId, id);
-    try {
-      await waha.logoutSession(session.wahaSessionName);
-      await db
-        .update(whatsappSessions)
-        .set({
-          status: "STOPPED",
-          phoneNumber: null,
-          pushName: null,
-          updatedAt: new Date(),
-        })
-        .where(eq(whatsappSessions.id, id));
-      return { ok: true };
-    } catch (error) {
-      handleWahaError(error);
-    }
-  });
+  app.post(
+    "/sessions/:id/start",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
+      const tenantId = request.authUser!.tenantId;
+      const { id } = request.params as { id: string };
+      const session = await findSession(tenantId, id);
+      try {
+        const remote = await waha.getSession(session.wahaSessionName);
+        if (remote.status === "FAILED") {
+          await waha.restartSession(session.wahaSessionName);
+        } else {
+          await waha.startSession(session.wahaSessionName);
+        }
+        return { ok: true };
+      } catch (error) {
+        handleWahaError(error);
+      }
+    },
+  );
+
+  app.post(
+    "/sessions/:id/stop",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
+      const tenantId = request.authUser!.tenantId;
+      const { id } = request.params as { id: string };
+      const session = await findSession(tenantId, id);
+      try {
+        await waha.stopSession(session.wahaSessionName);
+        await db
+          .update(whatsappSessions)
+          .set({ status: "STOPPED", updatedAt: new Date() })
+          .where(eq(whatsappSessions.id, id));
+        return { ok: true };
+      } catch (error) {
+        handleWahaError(error);
+      }
+    },
+  );
+
+  app.post(
+    "/sessions/:id/restart",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
+      const tenantId = request.authUser!.tenantId;
+      const { id } = request.params as { id: string };
+      const session = await findSession(tenantId, id);
+      try {
+        await waha.restartSession(session.wahaSessionName);
+        return { ok: true };
+      } catch (error) {
+        handleWahaError(error);
+      }
+    },
+  );
+
+  app.post(
+    "/sessions/:id/logout",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
+      const tenantId = request.authUser!.tenantId;
+      const { id } = request.params as { id: string };
+      const session = await findSession(tenantId, id);
+      try {
+        await waha.logoutSession(session.wahaSessionName);
+        await db
+          .update(whatsappSessions)
+          .set({
+            status: "STOPPED",
+            phoneNumber: null,
+            pushName: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(whatsappSessions.id, id));
+        return { ok: true };
+      } catch (error) {
+        handleWahaError(error);
+      }
+    },
+  );
 
   app.delete(
     "/sessions/:id",

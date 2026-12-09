@@ -1,8 +1,10 @@
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import mammoth from "mammoth";
 import { PDFParse } from "pdf-parse";
 import {
+  agentKnowledgeBases,
+  agents,
   db,
   faqs,
   knowledgeBases,
@@ -10,9 +12,13 @@ import {
   learningExamples,
 } from "@codezap/database";
 import {
+  FAQ_STATUSES,
+  faqBulkStatusSchema,
   faqCreateSchema,
+  faqUpdateSchema,
   knowledgeBaseCreateSchema,
   knowledgeDocumentCreateSchema,
+  learnFromHistorySchema,
 } from "@codezap/shared";
 import { retrieveKnowledge } from "@codezap/ai";
 import { AppError, notFound } from "../lib/errors.js";
@@ -20,6 +26,7 @@ import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 
 const TEXT_EXTENSIONS = [".txt", ".md", ".csv", ".json", ".log"];
 const SUPPORTED_EXTENSIONS = [...TEXT_EXTENSIONS, ".pdf", ".docx"];
+const HISTORY_KNOWLEDGE_BASE = "Aprendido do Histórico";
 
 async function extractUploadedText(
   filename: string,
@@ -57,7 +64,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
       .orderBy(desc(knowledgeBases.createdAt));
   });
 
-  app.post("/bases", async (request, reply) => {
+  app.post(
+    "/bases",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const input = knowledgeBaseCreateSchema.parse(request.body);
     const [base] = await db
@@ -71,7 +81,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
     return reply.code(201).send(base);
   });
 
-  app.patch("/bases/:id", async (request) => {
+  app.patch(
+    "/bases/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const input = knowledgeBaseCreateSchema.partial().parse(request.body);
@@ -90,7 +103,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
     return base;
   });
 
-  app.delete("/bases/:id", async (request, reply) => {
+  app.delete(
+    "/bases/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     await db
@@ -116,7 +132,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
       .orderBy(desc(knowledgeDocuments.createdAt));
   });
 
-  app.post("/bases/:id/documents", async (request, reply) => {
+  app.post(
+    "/bases/:id/documents",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const input = knowledgeDocumentCreateSchema.parse(request.body);
@@ -148,7 +167,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
     return reply.code(201).send(document);
   });
 
-  app.post("/bases/:id/upload", async (request, reply) => {
+  app.post(
+    "/bases/:id/upload",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
 
@@ -181,6 +203,8 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
         `Não foi possível extrair texto de ${file.filename}: ${message}`,
       );
     }
+    // NUL é sempre lixo em texto extraído; removê-lo é intencional.
+    // eslint-disable-next-line no-control-regex
     content = content.replace(/\u0000/g, "").trim();
     if (!content) {
       throw new AppError(
@@ -207,7 +231,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
     return reply.code(201).send(document);
   });
 
-  app.post("/documents/:id/reindex", async (request) => {
+  app.post(
+    "/documents/:id/reindex",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const [document] = await db
@@ -230,7 +257,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.delete("/documents/:id", async (request, reply) => {
+  app.delete(
+    "/documents/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     await db
@@ -242,14 +272,28 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
         ),
       );
     return reply.code(204).send();
-  });
+    },
+  );
 
   app.get("/faqs", async (request) => {
     const tenantId = request.authUser!.tenantId;
-    const query = request.query as { knowledgeBaseId?: string };
+    const query = request.query as {
+      knowledgeBaseId?: string;
+      status?: string;
+      source?: string;
+    };
     const filters = [eq(faqs.tenantId, tenantId)];
     if (query.knowledgeBaseId) {
       filters.push(eq(faqs.knowledgeBaseId, query.knowledgeBaseId));
+    }
+    if (
+      query.status &&
+      (FAQ_STATUSES as readonly string[]).includes(query.status)
+    ) {
+      filters.push(eq(faqs.status, query.status));
+    }
+    if (query.source) {
+      filters.push(eq(faqs.source, query.source));
     }
     return db
       .select()
@@ -258,7 +302,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
       .orderBy(desc(faqs.createdAt));
   });
 
-  app.post("/faqs", async (request, reply) => {
+  app.post(
+    "/faqs",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const input = faqCreateSchema.parse(request.body);
     const [faq] = await db
@@ -269,16 +316,22 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
         answer: input.answer,
         knowledgeBaseId: input.knowledgeBaseId ?? null,
         agentId: input.agentId ?? null,
+        status: "active",
+        source: "manual",
+        isActive: true,
       })
       .returning();
     await enqueue(QUEUE_NAMES.indexFaq, { faqId: faq.id });
     return reply.code(201).send(faq);
   });
 
-  app.patch("/faqs/:id", async (request) => {
+  app.patch(
+    "/faqs/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
-    const input = faqCreateSchema.partial().parse(request.body);
+    const input = faqUpdateSchema.parse(request.body);
     const [faq] = await db
       .update(faqs)
       .set({
@@ -286,22 +339,161 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
         answer: input.answer,
         knowledgeBaseId: input.knowledgeBaseId,
         agentId: input.agentId,
+        ...(input.status
+          ? { status: input.status, isActive: input.status === "active" }
+          : {}),
         updatedAt: new Date(),
       })
       .where(and(eq(faqs.id, id), eq(faqs.tenantId, tenantId)))
       .returning();
     if (!faq) throw notFound("FAQ");
-    await enqueue(QUEUE_NAMES.indexFaq, { faqId: faq.id });
+    // Só vale a pena gerar embedding para FAQs que o RAG pode usar.
+    if (faq.status === "active" && faq.isActive) {
+      await enqueue(QUEUE_NAMES.indexFaq, { faqId: faq.id });
+    }
     return faq;
   });
 
-  app.delete("/faqs/:id", async (request, reply) => {
+  app.post(
+    "/faqs/bulk-status",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
+    const tenantId = request.authUser!.tenantId;
+    const input = faqBulkStatusSchema.parse(request.body);
+    const filters = [eq(faqs.tenantId, tenantId)];
+    if (input.ids && input.ids.length > 0) {
+      filters.push(inArray(faqs.id, input.ids));
+    } else {
+      // Sem ids explícitos, aplica a todas as sugestões pendentes.
+      filters.push(eq(faqs.status, "pending"));
+    }
+
+    const updated = await db
+      .update(faqs)
+      .set({
+        status: input.status,
+        isActive: input.status === "active",
+        updatedAt: new Date(),
+      })
+      .where(and(...filters))
+      .returning({ id: faqs.id });
+
+    if (input.status === "active") {
+      for (const row of updated) {
+        await enqueue(QUEUE_NAMES.indexFaq, { faqId: row.id });
+      }
+    }
+
+    return { updated: updated.length };
+  });
+
+  app.delete(
+    "/faqs/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     await db
       .delete(faqs)
       .where(and(eq(faqs.id, id), eq(faqs.tenantId, tenantId)));
     return reply.code(204).send();
+  });
+
+  app.post(
+    "/learn-from-history",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
+    const tenantId = request.authUser!.tenantId;
+    const input = learnFromHistorySchema.parse(request.body ?? {});
+
+    const agentFilters = [eq(agents.tenantId, tenantId)];
+    if (input.agentId) agentFilters.push(eq(agents.id, input.agentId));
+    const [agent] = await db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(and(...agentFilters))
+      .orderBy(desc(agents.isDefault), desc(agents.createdAt))
+      .limit(1);
+    if (!agent) {
+      throw new AppError(
+        "Nenhum agente disponível. Cria um agente antes de aprender do histórico.",
+        400,
+      );
+    }
+
+    let knowledgeBaseId = input.knowledgeBaseId ?? null;
+    if (knowledgeBaseId) {
+      const [base] = await db
+        .select({ id: knowledgeBases.id })
+        .from(knowledgeBases)
+        .where(
+          and(
+            eq(knowledgeBases.id, knowledgeBaseId),
+            eq(knowledgeBases.tenantId, tenantId),
+          ),
+        )
+        .limit(1);
+      if (!base) throw notFound("Base de conhecimento");
+    } else {
+      const [existing] = await db
+        .select({ id: knowledgeBases.id })
+        .from(knowledgeBases)
+        .where(
+          and(
+            eq(knowledgeBases.tenantId, tenantId),
+            eq(knowledgeBases.name, HISTORY_KNOWLEDGE_BASE),
+          ),
+        )
+        .limit(1);
+      knowledgeBaseId =
+        existing?.id ??
+        (
+          await db
+            .insert(knowledgeBases)
+            .values({
+              tenantId,
+              name: HISTORY_KNOWLEDGE_BASE,
+              description:
+                "Perguntas e respostas extraídas das conversas do WhatsApp. Revê antes de ativar.",
+            })
+            .returning({ id: knowledgeBases.id })
+        )[0]!.id;
+    }
+
+    // Sem este vínculo o agente não pesquisa a base nas respostas.
+    const [link] = await db
+      .select({ agentId: agentKnowledgeBases.agentId })
+      .from(agentKnowledgeBases)
+      .where(
+        and(
+          eq(agentKnowledgeBases.agentId, agent.id),
+          eq(agentKnowledgeBases.knowledgeBaseId, knowledgeBaseId),
+        ),
+      )
+      .limit(1);
+    if (!link) {
+      await db
+        .insert(agentKnowledgeBases)
+        .values({ agentId: agent.id, knowledgeBaseId });
+    }
+
+    await enqueue(
+      QUEUE_NAMES.learnHistory,
+      {
+        tenantId,
+        agentId: agent.id,
+        knowledgeBaseId,
+        maxPairs: input.maxPairs,
+      },
+      { jobId: `learn-${tenantId}-${Date.now()}` },
+    );
+
+    return reply.code(202).send({
+      ok: true,
+      agentId: agent.id,
+      knowledgeBaseId,
+      maxPairs: input.maxPairs,
+    });
   });
 
   app.post("/search", async (request) => {
@@ -321,7 +513,10 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
     return { sources };
   });
 
-  app.post("/reindex", async (request) => {
+  app.post(
+    "/reindex",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const [documents, faqRows, exampleRows] = await Promise.all([
       db
@@ -331,7 +526,13 @@ export default async function knowledgeRoutes(app: FastifyInstance) {
       db
         .select({ id: faqs.id })
         .from(faqs)
-        .where(eq(faqs.tenantId, tenantId)),
+        .where(
+          and(
+            eq(faqs.tenantId, tenantId),
+            eq(faqs.status, "active"),
+            eq(faqs.isActive, true),
+          ),
+        ),
       db
         .select({ id: learningExamples.id })
         .from(learningExamples)

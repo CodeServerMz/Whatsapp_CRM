@@ -130,6 +130,9 @@ export interface Faq {
   knowledgeBaseId: string | null;
   agentId: string | null;
   isActive: boolean;
+  status: "pending" | "active" | "rejected";
+  source: string;
+  conversationId: string | null;
   createdAt: string;
 }
 

@@ -110,6 +110,23 @@ export async function refreshSession(): Promise<SessionPayload | null> {
   }
 }
 
-export function eventsUrl(): string {
-  return `${API_URL}/events?token=${encodeURIComponent(accessToken ?? "")}`;
+export async function createEventTicket(): Promise<string | null> {
+  try {
+    const data = await api.post<{ ticket: string }>("/events/ticket");
+    return data.ticket ?? null;
+  } catch {
+    // Se o access token expirou, tenta refrescar uma vez.
+    const refreshed = await refreshSession();
+    if (!refreshed) return null;
+    try {
+      const data = await api.post<{ ticket: string }>("/events/ticket");
+      return data.ticket ?? null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function eventsUrl(ticket: string): string {
+  return `${API_URL}/events?ticket=${encodeURIComponent(ticket)}`;
 }

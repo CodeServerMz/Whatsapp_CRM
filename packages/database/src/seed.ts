@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, closeDb } from "./client.js";
 import {
   agents,
@@ -87,12 +87,21 @@ async function main() {
       .returning();
   }
 
-  const existingBases = await db
+  // Procura a base demo pelo nome: um tenant pode já ter outras bases (por
+  // exemplo, "Aprendido do Histórico") e não queremos escrever a documentação
+  // da demo na base errada.
+  const [existingDemoBase] = await db
     .select()
     .from(knowledgeBases)
-    .where(eq(knowledgeBases.tenantId, tenantRow.id));
+    .where(
+      and(
+        eq(knowledgeBases.tenantId, tenantRow.id),
+        eq(knowledgeBases.name, "Base de Conhecimento Demo"),
+      ),
+    )
+    .limit(1);
 
-  let base = existingBases[0];
+  let base = existingDemoBase;
 
   if (!base) {
     [base] = await db

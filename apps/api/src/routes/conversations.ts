@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { and, asc, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
 import {
   contacts,
   conversations,
@@ -12,7 +12,7 @@ import {
   conversationUpdateSchema,
   sendMessageSchema,
 } from "@codezap/shared";
-import { notFound } from "../lib/errors.js";
+import { AppError, notFound } from "../lib/errors.js";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 import { publishEvent } from "../lib/realtime.js";
 
@@ -72,7 +72,13 @@ export default async function conversationRoutes(app: FastifyInstance) {
         whatsappSessions,
         eq(whatsappSessions.id, conversations.sessionId),
       )
-      .leftJoin(users, eq(users.id, conversations.assignedUserId))
+      .leftJoin(
+        users,
+        and(
+          eq(users.id, conversations.assignedUserId),
+          eq(users.tenantId, tenantId),
+        ),
+      )
       .where(where)
       .orderBy(desc(sql`coalesce(${conversations.lastMessageAt}, ${conversations.createdAt})`))
       .limit(limit)
@@ -109,7 +115,13 @@ export default async function conversationRoutes(app: FastifyInstance) {
         whatsappSessions,
         eq(whatsappSessions.id, conversations.sessionId),
       )
-      .leftJoin(users, eq(users.id, conversations.assignedUserId))
+      .leftJoin(
+        users,
+        and(
+          eq(users.id, conversations.assignedUserId),
+          eq(users.tenantId, tenantId),
+        ),
+      )
       .where(and(eq(conversations.id, id), eq(conversations.tenantId, tenantId)))
       .limit(1);
 
@@ -167,6 +179,22 @@ export default async function conversationRoutes(app: FastifyInstance) {
       .where(and(eq(conversations.id, id), eq(conversations.tenantId, tenantId)))
       .limit(1);
     if (!existing) throw notFound("Conversa");
+
+    if (input.assignedUserId) {
+      const [assignee] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.id, input.assignedUserId),
+            eq(users.tenantId, tenantId),
+          ),
+        )
+        .limit(1);
+      if (!assignee) {
+        throw new AppError("Utilizador inválido para este tenant", 400);
+      }
+    }
 
     const [updated] = await db
       .update(conversations)
@@ -298,7 +326,11 @@ export default async function conversationRoutes(app: FastifyInstance) {
       })
       .where(eq(conversations.id, id));
 
-    await enqueue(QUEUE_NAMES.outbound, { messageId: message.id });
+    await enqueue(
+      QUEUE_NAMES.outbound,
+      { messageId: message.id },
+      { jobId: `outbound-${message.id}` },
+    );
     await publishEvent(auth.tenantId, "message.created", { message });
 
     return reply.code(201).send(message);

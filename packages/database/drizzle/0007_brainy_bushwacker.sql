@@ -1,0 +1,1 @@
+CREATE INDEX "audit_logs_created_idx" ON "audit_logs" USING btree ("created_at");

@@ -68,7 +68,10 @@ export const refreshTokens = pgTable("refresh_tokens", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-}, (t) => [index("refresh_tokens_user_idx").on(t.userId)]);
+}, (t) => [
+  index("refresh_tokens_user_idx").on(t.userId),
+  index("refresh_tokens_expires_idx").on(t.expiresAt),
+]);
 
 export const whatsappSessions = pgTable("whatsapp_sessions", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -142,7 +145,16 @@ export const conversations = pgTable("conversations", {
     .default({}),
   ...timestamps,
 }, (t) => [
+  uniqueIndex("conversations_tenant_contact_session_uq").on(
+    t.tenantId,
+    t.contactId,
+    t.sessionId,
+  ),
   index("conversations_tenant_idx").on(t.tenantId),
+  index("conversations_tenant_last_message_idx").on(
+    t.tenantId,
+    t.lastMessageAt,
+  ),
   index("conversations_contact_idx").on(t.contactId),
   index("conversations_last_message_idx").on(t.lastMessageAt),
 ]);
@@ -172,10 +184,18 @@ export const messages = pgTable("messages", {
   rawPayload: jsonb("raw_payload").$type<Record<string, unknown>>(),
   aiMetadata: jsonb("ai_metadata").$type<Record<string, unknown>>(),
   sentAt: timestamp("sent_at", { withTimezone: true }),
+  // Concluída com sucesso (inbound tratado / histórico importado).
+  processedAt: timestamp("processed_at", { withTimezone: true }),
+  // Lease de processamento: evita que dois workers tratem a mesma mensagem e
+  // permite recuperar mensagens cujo worker morreu a meio (após expirar).
+  processingAt: timestamp("processing_at", { withTimezone: true }),
   ...timestamps,
 }, (t) => [
-  uniqueIndex("messages_waha_id_uq").on(t.wahaMessageId),
+  // O mesmo id de mensagem da WAHA pode existir em tenants diferentes; a
+  // unicidade tem de ser por tenant e não global.
+  uniqueIndex("messages_tenant_waha_id_uq").on(t.tenantId, t.wahaMessageId),
   index("messages_conversation_idx").on(t.conversationId, t.createdAt),
+  index("messages_processing_idx").on(t.direction, t.processingAt),
   index("messages_tenant_idx").on(t.tenantId),
 ]);
 
@@ -271,6 +291,10 @@ export const knowledgeChunks = pgTable("knowledge_chunks", {
 }, (t) => [
   index("knowledge_chunks_document_idx").on(t.documentId),
   index("knowledge_chunks_tenant_idx").on(t.tenantId),
+  index("knowledge_chunks_embedding_idx").using(
+    "hnsw",
+    t.embedding.op("vector_cosine_ops"),
+  ),
 ]);
 
 export const faqs = pgTable("faqs", {
@@ -286,8 +310,26 @@ export const faqs = pgTable("faqs", {
   answer: text("answer").notNull(),
   embedding: vector("embedding"),
   isActive: boolean("is_active").notNull().default(true),
+  // "pending" e "rejected" existem para FAQs extraídas do histórico, que só
+  // entram no RAG depois de aprovadas por um humano.
+  status: text("status").notNull().default("active"),
+  source: text("source").notNull().default("manual"),
+  conversationId: uuid("conversation_id").references(() => conversations.id, {
+    onDelete: "set null",
+  }),
+  sourceMessageId: uuid("source_message_id").references(() => messages.id, {
+    onDelete: "set null",
+  }),
   ...timestamps,
-}, (t) => [index("faqs_tenant_idx").on(t.tenantId)]);
+}, (t) => [
+  index("faqs_tenant_idx").on(t.tenantId),
+  index("faqs_tenant_status_idx").on(t.tenantId, t.status),
+  // Pesquisa semântica (ORDER BY embedding <=> ...) sem scan completo.
+  index("faqs_embedding_idx").using(
+    "hnsw",
+    t.embedding.op("vector_cosine_ops"),
+  ),
+]);
 
 export const learningExamples = pgTable("learning_examples", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -301,7 +343,14 @@ export const learningExamples = pgTable("learning_examples", {
   embedding: vector("embedding"),
   isActive: boolean("is_active").notNull().default(true),
   ...timestamps,
-}, (t) => [index("learning_examples_agent_idx").on(t.agentId)]);
+}, (t) => [
+  index("learning_examples_agent_idx").on(t.agentId),
+  // Pesquisa semântica de exemplos (ORDER BY embedding <=> ...).
+  index("learning_examples_embedding_idx").using(
+    "hnsw",
+    t.embedding.op("vector_cosine_ops"),
+  ),
+]);
 
 export const playbooks = pgTable("playbooks", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -392,7 +441,11 @@ export const webhookEvents = pgTable("webhook_events", {
   processedAt: timestamp("processed_at", { withTimezone: true }),
   error: text("error"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-}, (t) => [uniqueIndex("webhook_events_event_id_uq").on(t.eventId)]);
+}, (t) => [
+  uniqueIndex("webhook_events_event_id_uq").on(t.eventId),
+  // Apoia a limpeza periódica por idade (retenção).
+  index("webhook_events_created_idx").on(t.createdAt),
+]);
 
 export const auditLogs = pgTable("audit_logs", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -405,4 +458,8 @@ export const auditLogs = pgTable("audit_logs", {
   entityId: text("entity_id"),
   metadata: jsonb("metadata").$type<Record<string, unknown>>().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-}, (t) => [index("audit_logs_tenant_idx").on(t.tenantId)]);
+}, (t) => [
+  index("audit_logs_tenant_idx").on(t.tenantId),
+  // Apoia a limpeza periódica por idade (retenção).
+  index("audit_logs_created_idx").on(t.createdAt),
+]);

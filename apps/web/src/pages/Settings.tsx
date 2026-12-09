@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Building2,
   Copy,
+  History,
   LogOut,
   Phone,
   Plus,
@@ -52,6 +53,8 @@ export default function Settings() {
   const [sessionForm, setSessionForm] = useState({
     label: "WhatsApp Principal",
     isDefault: true,
+    syncHistory: true,
+    fullSync: false,
   });
   const [creatingSession, setCreatingSession] = useState(false);
 
@@ -258,6 +261,15 @@ export default function Settings() {
     }
   };
 
+  const syncHistory = async (session: WhatsappSession) => {
+    try {
+      await api.post(`/waha/sessions/${session.id}/sync-history`, {});
+      setNotice("Importação de histórico agendada. As conversas aparecem em instantes.");
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   const deleteSession = async (session: WhatsappSession) => {
     if (!window.confirm(`Eliminar a sessão ${session.label}?`)) return;
     try {
@@ -428,6 +440,16 @@ export default function Settings() {
                     >
                       <RefreshCw className="h-4 w-4" />
                     </Button>
+                    {session.status === "WORKING" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void syncHistory(session)}
+                        title="Importar histórico"
+                      >
+                        <History className="h-4 w-4" />
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="secondary"
@@ -647,6 +669,47 @@ export default function Settings() {
               className="h-4 w-4 rounded border-slate-300"
             />
             Usar como sessão padrão
+          </label>
+          <label className="flex items-start gap-2 text-sm text-slate-600">
+            <input
+              type="checkbox"
+              checked={sessionForm.syncHistory}
+              onChange={(event) =>
+                setSessionForm((current) => ({
+                  ...current,
+                  syncHistory: event.target.checked,
+                }))
+              }
+              className="mt-0.5 h-4 w-4 rounded border-slate-300"
+            />
+            <span>
+              Importar histórico ao ligar
+              <span className="block text-xs text-slate-400">
+                Ativa o store da WAHA. Tem de ser definido antes de ler o QR; em
+                sessões já criadas pode ser preciso recriá-las.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-slate-600">
+            <input
+              type="checkbox"
+              checked={sessionForm.fullSync}
+              disabled={!sessionForm.syncHistory}
+              onChange={(event) =>
+                setSessionForm((current) => ({
+                  ...current,
+                  fullSync: event.target.checked,
+                }))
+              }
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 disabled:opacity-40"
+            />
+            <span>
+              Sincronização completa (~1 ano)
+              <span className="block text-xs text-slate-400">
+                Desligado ≈ 3 meses; ligado ≈ 1 ano (máx. 100k mensagens por
+                conversa).
+              </span>
+            </span>
           </label>
         </div>
       </Modal>

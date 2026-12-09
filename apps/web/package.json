@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "echo web: no lint"
+    "lint": "eslint . --max-warnings=0"
   },
   "dependencies": {
     "@codezap/shared": "*",

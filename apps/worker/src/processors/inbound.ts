@@ -8,15 +8,15 @@ import {
   messages,
   playbooks,
   tenants,
-  whatsappSessions,
 } from "@codezap/database";
 import {
+  buildBatchedInboundMessage,
   generateReply,
   retrieveKnowledge,
   retrieveLearningExamples,
 } from "@codezap/ai";
 import type { RagSource } from "@codezap/shared";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 import { publishEvent } from "../lib/realtime.js";
 import { downloadInboundMedia } from "../lib/media.js";
@@ -26,33 +26,212 @@ interface InboundJob {
   messageId: string;
 }
 
+export interface ProcessInboundOptions {
+  /** Número da tentativa atual (1 = primeira). */
+  attempt?: number;
+  /** Total de tentativas configuradas no BullMQ. */
+  maxAttempts?: number;
+}
+
+interface InboundBatchItem {
+  id: string;
+  body: string;
+  type: string;
+  mediaMime: string | null;
+  mediaFilename: string | null;
+  rawPayload: Record<string, unknown> | null;
+  createdAt: Date;
+}
+
 type Playbook = typeof playbooks.$inferSelect;
 
-export async function processInbound(job: InboundJob): Promise<void> {
-  const [row] = await db
+/**
+ * Processa uma mensagem inbound.
+ *
+ * Em vez de responder a cada mensagem isoladamente, reivindica de forma atómica
+ * todas as mensagens ainda não processadas da mesma conversa. Assim, quando o
+ * cliente envia várias mensagens seguidas, a IA recebe-as juntas e responde
+ * uma única vez — e nenhuma mensagem fica por tratar.
+ */
+export async function processInbound(
+  job: InboundJob,
+  options: ProcessInboundOptions = {},
+): Promise<void> {
+  const [anchor] = await db
     .select({
-      message: messages,
-      conversation: conversations,
-      contact: contacts,
-      session: whatsappSessions,
-      tenant: tenants,
+      conversationId: messages.conversationId,
+      tenantId: messages.tenantId,
     })
     .from(messages)
-    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-    .innerJoin(contacts, eq(contacts.id, conversations.contactId))
-    .innerJoin(
-      whatsappSessions,
-      eq(whatsappSessions.id, conversations.sessionId),
+    .where(eq(messages.id, job.messageId))
+    .limit(1);
+
+  if (!anchor) return;
+
+  if ((options.attempt ?? 1) > 1) {
+    // A tentativa anterior pode ter morrido a meio (ex.: processo morto) e
+    // deixado leases presos. Limpamos os leases órfãos desta conversa antes de
+    // voltar a reivindicar o lote.
+    await resetInboundLease(anchor.tenantId, anchor.conversationId);
+  }
+
+  const batch = await claimInboundBatch(anchor.tenantId, anchor.conversationId);
+  // Outro job já tratou deste lote (ou não há nada por tratar).
+  if (batch.length === 0) return;
+
+  const ids = batch.map((item) => item.id);
+
+  try {
+    await runInboundBatch(anchor.tenantId, anchor.conversationId, batch);
+    // Só marcamos como processadas depois de o trabalho terminar com sucesso.
+    // Se o worker morrer a meio, o lease expira e outro job recupera o lote.
+    await markInboundProcessed(ids);
+  } catch (error) {
+    const isFinalAttempt =
+      (options.attempt ?? 1) >= (options.maxAttempts ?? 1);
+    if (isFinalAttempt) {
+      // Esgotámos as tentativas: encaminhamos para um humano e fechamos o lote
+      // para não ficar em ciclo infinito.
+      await markPending(anchor.tenantId, anchor.conversationId, "erro_ia").catch(
+        () => undefined,
+      );
+      await markInboundProcessed(ids);
+    } else {
+      // Libertamos o lease para o BullMQ reprocessar.
+      await releaseInboundLease(ids);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Reivindica atomicamente as mensagens inbound ainda não processadas da
+ * conversa, aplicando um lease (`processing_at`). `SKIP LOCKED` garante que
+ * dois workers concorrentes não apanham as mesmas mensagens e o lease permite
+ * recuperar lotes cujo worker morreu a meio.
+ */
+async function claimInboundBatch(
+  tenantId: string,
+  conversationId: string,
+): Promise<InboundBatchItem[]> {
+  const maxBatch = Math.min(
+    Math.max(Number(process.env.INBOUND_BATCH_MAX ?? 20), 1),
+    50,
+  );
+  const leaseSeconds = inboundLeaseSeconds();
+  const result = await db.execute(sql`
+    WITH batch AS (
+      SELECT id
+      FROM messages
+      WHERE tenant_id = ${tenantId}
+        AND conversation_id = ${conversationId}
+        AND direction = 'inbound'
+        AND processed_at IS NULL
+        AND (
+          processing_at IS NULL
+          OR processing_at < now() - (${leaseSeconds} * interval '1 second')
+        )
+      ORDER BY created_at ASC
+      LIMIT ${maxBatch}
+      FOR UPDATE SKIP LOCKED
     )
-    .innerJoin(tenants, eq(tenants.id, messages.tenantId))
+    UPDATE messages m
+    SET processing_at = now(), updated_at = now()
+    FROM batch
+    WHERE m.id = batch.id
+    RETURNING m.id, m.body, m.type, m.media_mime, m.media_filename,
+              m.raw_payload, m.created_at
+  `);
+
+  return rows(result).map((row) => ({
+    id: String(row.id),
+    body: String(row.body ?? ""),
+    type: String(row.type ?? "text"),
+    mediaMime: row.media_mime ? String(row.media_mime) : null,
+    mediaFilename: row.media_filename ? String(row.media_filename) : null,
+    rawPayload:
+      (row.raw_payload as Record<string, unknown> | null | undefined) ?? null,
+    createdAt:
+      row.created_at instanceof Date
+        ? row.created_at
+        : new Date(String(row.created_at)),
+  }));
+}
+
+function inboundLeaseSeconds(): number {
+  const raw = Number(process.env.INBOUND_LEASE_SECONDS ?? 300);
+  return Number.isFinite(raw) ? Math.min(Math.max(raw, 30), 3600) : 300;
+}
+
+/** Conclui o lote: marca como processado e liberta o lease. */
+async function markInboundProcessed(messageIds: string[]): Promise<void> {
+  if (messageIds.length === 0) return;
+  await db
+    .update(messages)
+    .set({ processedAt: new Date(), processingAt: null })
+    .where(inArray(messages.id, messageIds));
+}
+
+/** Devolve o lote à fila sem o marcar como processado. */
+async function releaseInboundLease(messageIds: string[]): Promise<void> {
+  if (messageIds.length === 0) return;
+  await db
+    .update(messages)
+    .set({ processingAt: null })
+    .where(inArray(messages.id, messageIds));
+}
+
+/** Limpa leases órfãos de mensagens ainda não processadas da conversa. */
+async function resetInboundLease(
+  tenantId: string,
+  conversationId: string,
+): Promise<void> {
+  await db
+    .update(messages)
+    .set({ processingAt: null })
     .where(
-      and(eq(messages.id, job.messageId), eq(messages.direction, "inbound")),
+      and(
+        eq(messages.tenantId, tenantId),
+        eq(messages.conversationId, conversationId),
+        eq(messages.direction, "inbound"),
+        isNull(messages.processedAt),
+      ),
+    );
+}
+
+async function runInboundBatch(
+  tenantId: string,
+  conversationId: string,
+  batch: InboundBatchItem[],
+): Promise<void> {
+  await handleInboundBatch(tenantId, conversationId, batch);
+}
+
+async function handleInboundBatch(
+  tenantId: string,
+  conversationId: string,
+  batch: InboundBatchItem[],
+): Promise<void> {
+  const [row] = await db
+    .select({
+      conversation: conversations,
+      contact: contacts,
+      tenant: tenants,
+    })
+    .from(conversations)
+    .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+    .innerJoin(tenants, eq(tenants.id, conversations.tenantId))
+    .where(
+      and(
+        eq(conversations.id, conversationId),
+        eq(conversations.tenantId, tenantId),
+      ),
     )
     .limit(1);
 
   if (!row) return;
 
-  const { message, conversation, contact, tenant } = row;
+  const { conversation, contact, tenant } = row;
 
   if (!conversation.aiEnabled) return;
   if (conversation.botPausedUntil && conversation.botPausedUntil > new Date()) {
@@ -63,28 +242,29 @@ export async function processInbound(job: InboundJob): Promise<void> {
   const [agent] = await db
     .select()
     .from(agents)
-    .where(
-      and(eq(agents.tenantId, message.tenantId), eq(agents.status, "active")),
-    )
+    .where(and(eq(agents.tenantId, tenantId), eq(agents.status, "active")))
     .orderBy(desc(agents.isDefault), desc(agents.version))
     .limit(1);
 
   if (!agent) {
-    await markPending(message.tenantId, conversation.id, "sem_agente_ativo");
+    await markPending(tenantId, conversationId, "sem_agente_ativo");
     return;
   }
 
+  const aiInput = buildBatchedInboundMessage(batch);
+  const multiMessage = batch.length > 1;
+
   const activePlaybooks = await loadActivePlaybooks(agent.id);
   const matchedPlaybooks = activePlaybooks.filter((playbook) =>
-    matchesPlaybook(playbook, message.body),
+    matchesPlaybook(playbook, aiInput),
   );
   const handledByPlaybook = await runPlaybookTurn(
     {
-      tenantId: message.tenantId,
-      conversationId: conversation.id,
+      tenantId,
+      conversationId,
       agentId: agent.id,
       agentMode: agent.mode,
-      messageBody: message.body,
+      messageBody: aiInput,
       contact,
       conversationStatus: conversation.status,
       unreadCount: conversation.unreadCount,
@@ -93,52 +273,84 @@ export async function processInbound(job: InboundJob): Promise<void> {
   );
   if (handledByPlaybook) return;
 
+  // Idempotência: se uma tentativa anterior já gerou a resposta para este lote
+  // (mas falhou antes de marcar o lote como processado), reaproveita-a em vez
+  // de gerar (e potencialmente enviar) uma segunda resposta.
+  const anchorId = batch[0]!.id;
+  const [existingReply] = await db
+    .select({ id: messages.id, status: messages.status })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.tenantId, tenantId),
+        eq(messages.conversationId, conversation.id),
+        eq(messages.direction, "outbound"),
+        sql`${messages.aiMetadata} -> 'batchMessageIds' @> ${JSON.stringify([anchorId])}::jsonb`,
+      ),
+    )
+    .limit(1);
+  if (existingReply) {
+    if (existingReply.status === "queued") {
+      await enqueue(
+        QUEUE_NAMES.outbound,
+        { messageId: existingReply.id },
+        { jobId: `outbound-${existingReply.id}` },
+      );
+    }
+    return;
+  }
+
   const kbLinks = await db
     .select({ knowledgeBaseId: agentKnowledgeBases.knowledgeBaseId })
     .from(agentKnowledgeBases)
     .where(eq(agentKnowledgeBases.agentId, agent.id));
 
   const examples = await retrieveLearningExamples({
-    tenantId: message.tenantId,
+    tenantId,
     agentId: agent.id,
-    query: message.body || "olá",
+    query: aiInput || "olá",
   }).catch((error) => {
     console.warn("[inbound] Falha a obter exemplos:", (error as Error).message);
     return [];
   });
 
   const sources = await retrieveKnowledge({
-    tenantId: message.tenantId,
+    tenantId,
     agentId: agent.id,
     knowledgeBaseIds: kbLinks.map((link) => link.knowledgeBaseId),
-    query: message.body || "olá",
+    query: aiInput || "olá",
   }).catch((error) => {
     console.warn("[inbound] Falha a obter RAG:", (error as Error).message);
     return [] as RagSource[];
   });
 
-  const history = await loadHistory(conversation.id, message.id);
+  const history = await loadHistory(
+    conversation.id,
+    batch.map((item) => item.id),
+  );
 
-  const mediaUrl = await downloadInboundMedia({
-    messageId: message.id,
-    mediaUrl: (message.rawPayload as any)?.media?.url ?? null,
-    mimetype: message.mediaMime,
-    filename: message.mediaFilename,
-  });
-  if (mediaUrl) {
+  let mediaUrl: string | null = null;
+  for (const item of batch) {
+    const downloaded = await downloadInboundMedia({
+      messageId: item.id,
+      mediaUrl: (item.rawPayload as any)?.media?.url ?? null,
+      mimetype: item.mediaMime,
+      filename: item.mediaFilename,
+    });
+    if (!downloaded) continue;
+
+    mediaUrl = downloaded;
     const [updatedMessage] = await db
       .update(messages)
-      .set({ mediaUrl, updatedAt: new Date() })
-      .where(eq(messages.id, message.id))
+      .set({ mediaUrl: downloaded, updatedAt: new Date() })
+      .where(eq(messages.id, item.id))
       .returning();
-    await publishEvent(message.tenantId, "message.updated", {
-      message: updatedMessage,
-    });
+    if (updatedMessage) {
+      await publishEvent(tenantId, "message.updated", {
+        message: updatedMessage,
+      });
+    }
   }
-
-  // Start a run before generating so the UI can show the active playbook.
-
-  const aiInput = buildUserMessage(message.type, message.body);
 
   let result;
   try {
@@ -159,10 +371,13 @@ export async function processInbound(job: InboundJob): Promise<void> {
       sources,
       examples,
       playbookContext: buildPlaybookContext(matchedPlaybooks),
+      multiMessage,
     });
   } catch (error) {
-    console.error("[inbound] Erro ao gerar resposta:", (error as Error).message);
-    await markPending(message.tenantId, conversation.id, "erro_ia");
+    console.error(
+      "[inbound] Erro ao gerar resposta:",
+      (error as Error).message,
+    );
     throw error;
   }
 
@@ -176,7 +391,7 @@ export async function processInbound(job: InboundJob): Promise<void> {
   const [outbound] = await db
     .insert(messages)
     .values({
-      tenantId: message.tenantId,
+      tenantId,
       conversationId: conversation.id,
       direction: "outbound",
       author: "bot",
@@ -194,6 +409,8 @@ export async function processInbound(job: InboundJob): Promise<void> {
         mode: agent.mode,
         playbookIds: matchedPlaybooks.map((playbook) => playbook.id),
         mediaUrl: mediaUrl ?? null,
+        batchSize: batch.length,
+        batchMessageIds: batch.map((item) => item.id),
       },
     })
     .returning();
@@ -214,17 +431,17 @@ export async function processInbound(job: InboundJob): Promise<void> {
     .where(eq(conversations.id, conversation.id))
     .returning();
 
-  await publishEvent(message.tenantId, "message.created", {
+  await publishEvent(tenantId, "message.created", {
     message: outbound,
     conversation: updatedConversation,
     contact,
   });
-  await publishEvent(message.tenantId, "conversation.updated", {
+  await publishEvent(tenantId, "conversation.updated", {
     conversation: updatedConversation,
   });
 
   if (result.handoff) {
-    await publishEvent(message.tenantId, "handoff.required", {
+    await publishEvent(tenantId, "handoff.required", {
       conversationId: conversation.id,
       reason: "ia",
       confidence: result.confidence,
@@ -232,7 +449,11 @@ export async function processInbound(job: InboundJob): Promise<void> {
   }
 
   if (autoSend) {
-    await enqueue(QUEUE_NAMES.outbound, { messageId: outbound.id });
+    await enqueue(
+      QUEUE_NAMES.outbound,
+      { messageId: outbound.id },
+      { jobId: `outbound-${outbound.id}` },
+    );
   }
 }
 
@@ -258,8 +479,11 @@ async function markPending(
   }
 }
 
-async function loadHistory(conversationId: string, currentMessageId: string) {
-  const rows = await db
+async function loadHistory(
+  conversationId: string,
+  excludeMessageIds: string[],
+) {
+  const historyRows = await db
     .select({
       direction: messages.direction,
       body: messages.body,
@@ -270,19 +494,24 @@ async function loadHistory(conversationId: string, currentMessageId: string) {
     .where(
       and(
         eq(messages.conversationId, conversationId),
-        ne(messages.id, currentMessageId),
+        excludeMessageIds.length > 0
+          ? notInArray(messages.id, excludeMessageIds)
+          : undefined,
         ne(messages.status, "draft"),
         ne(messages.status, "failed"),
       ),
     )
     .orderBy(desc(messages.createdAt))
-    .limit(12);
+    .limit(Number(process.env.AI_MAX_HISTORY ?? 12));
 
-  return rows
+  return historyRows
     .reverse()
     .filter((item) => item.body?.trim() && item.type === "text")
     .map((item) => ({
-      role: item.direction === "inbound" ? ("user" as const) : ("assistant" as const),
+      role:
+        item.direction === "inbound"
+          ? ("user" as const)
+          : ("assistant" as const),
       content: item.body,
     }));
 }
@@ -352,16 +581,8 @@ function buildPlaybookContext(playbooks: Playbook[]): string | null {
     .join("\n\n");
 }
 
-function buildUserMessage(type: string, body: string): string {
-  if (body?.trim()) return body;
-  if (type === "audio") {
-    return "[O cliente enviou um áudio. Não é possível transcrever neste momento. Pede gentilmente para escrever a mensagem por texto.]";
-  }
-  if (type === "image") {
-    return "[O cliente enviou uma imagem sem legenda.]";
-  }
-  if (type === "document") {
-    return "[O cliente enviou um documento sem legenda.]";
-  }
-  return "[O cliente enviou uma mensagem sem texto.]";
+function rows(result: unknown): Record<string, unknown>[] {
+  if (Array.isArray(result)) return result as Record<string, unknown>[];
+  const maybe = result as { rows?: Record<string, unknown>[] };
+  return maybe.rows ?? [];
 }

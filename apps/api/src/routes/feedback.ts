@@ -75,7 +75,10 @@ export default async function feedbackRoutes(app: FastifyInstance) {
     return reply.code(201).send(feedbackRow);
   });
 
-  app.post("/:id/promote", async (request) => {
+  app.post(
+    "/:id/promote",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const input = promoteFeedbackSchema.parse(request.body);
@@ -131,6 +134,9 @@ export default async function feedbackRoutes(app: FastifyInstance) {
           agentId: row.message.agentId,
           question: row.message.body.slice(0, 1000),
           answer: row.feedback.correctedResponse,
+          status: "active",
+          source: "feedback",
+          isActive: true,
         })
         .returning();
       created.faqId = faq.id;
@@ -143,7 +149,8 @@ export default async function feedbackRoutes(app: FastifyInstance) {
       .where(eq(feedback.id, id));
 
     return { ok: true, ...created };
-  });
+    },
+  );
 
   app.get("/stats", async (request) => {
     const tenantId = request.authUser!.tenantId;

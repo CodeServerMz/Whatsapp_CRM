@@ -1,6 +1,9 @@
 export const USER_ROLES = ["owner", "admin", "agent"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
+export const USER_STATUSES = ["active", "inactive"] as const;
+export type UserStatus = (typeof USER_STATUSES)[number];
+
 export const CONVERSATION_STATUSES = ["open", "pending", "closed"] as const;
 export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
 
@@ -67,7 +70,7 @@ export const DEFAULT_AGENT_PROMPT = `És um assistente de atendimento ao cliente
 Responde em português de Moçambique, de forma clara, simpática e objetiva.
 Usa apenas a informação da base de conhecimento fornecida.
 Se não souberes a resposta, diz que vais encaminhar para um colega humano e define handoff=true.
-Nunca inventes preços, prazos ou políticas.`;
+Nunca inventes preços, prazos ou políticas; quando existirem nas fontes, usa-os.`;
 
 export const HANDOFF_KEYWORDS = [
   "falar com humano",

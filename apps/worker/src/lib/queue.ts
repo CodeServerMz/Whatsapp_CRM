@@ -7,6 +7,8 @@ export const QUEUE_NAMES = {
   indexDocument: "index-document",
   indexFaq: "index-faq",
   indexExample: "index-example",
+  historySync: "sync-history",
+  learnHistory: "learn-history",
 } as const;
 
 let connection: IORedis | null = null;
@@ -34,12 +36,17 @@ function getQueue(name: string): Queue {
 export async function enqueue<T extends object>(
   name: string,
   data: T,
+  options?: { jobId?: string; delayMs?: number },
 ): Promise<void> {
   await getQueue(name).add(name, data, {
     attempts: 3,
     backoff: { type: "exponential", delay: 3000 },
     removeOnComplete: 500,
     removeOnFail: 1000,
+    ...(options?.jobId ? { jobId: options.jobId } : {}),
+    ...(options?.delayMs && options.delayMs > 0
+      ? { delay: options.delayMs }
+      : {}),
   });
 }
 

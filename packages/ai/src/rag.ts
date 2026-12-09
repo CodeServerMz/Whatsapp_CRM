@@ -28,16 +28,24 @@ async function hasEmbeddedKnowledge(
   const baseIds = input.knowledgeBaseIds ?? [];
   const documentFilter =
     baseIds.length > 0
-      ? sql` AND c.knowledge_base_id IN (${sql.join(
+      ? sql` AND d.knowledge_base_id IN (${sql.join(
           baseIds.map((id) => sql`${id}::uuid`),
           sql`, `,
         )})`
+      : sql``;
+  const faqFilter =
+    baseIds.length > 0
+      ? sql` AND (knowledge_base_id IS NULL OR knowledge_base_id IN (${sql.join(
+          baseIds.map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )}))`
       : sql``;
 
   const result = await db.execute(sql`
     SELECT (
       EXISTS(
         SELECT 1 FROM knowledge_chunks c
+        JOIN knowledge_documents d ON d.id = c.document_id
         WHERE c.tenant_id = ${input.tenantId}
           AND c.embedding IS NOT NULL${documentFilter}
       )
@@ -45,7 +53,8 @@ async function hasEmbeddedKnowledge(
         SELECT 1 FROM faqs
         WHERE tenant_id = ${input.tenantId}
           AND is_active = true
-          AND embedding IS NOT NULL
+          AND status = 'active'
+          AND embedding IS NOT NULL${faqFilter}
       )
     ) AS present
   `);
@@ -80,6 +89,13 @@ export async function retrieveKnowledge(
             sql`, `,
           )})`
         : sql``;
+    const faqFilter =
+      baseIds.length > 0
+        ? sql` AND (knowledge_base_id IS NULL OR knowledge_base_id IN (${sql.join(
+            baseIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          )}))`
+        : sql``;
 
     const docResult = await db.execute(sql`
       SELECT c.id, d.title, c.content,
@@ -98,7 +114,8 @@ export async function retrieveKnowledge(
       FROM faqs
       WHERE tenant_id = ${input.tenantId}
         AND is_active = true
-        AND embedding IS NOT NULL
+        AND status = 'active'
+        AND embedding IS NOT NULL${faqFilter}
       ORDER BY embedding <=> ${literal}::vector
       LIMIT ${topK}
     `);
@@ -139,13 +156,44 @@ async function keywordSearch(input: RetrieveKnowledgeInput): Promise<RagSource[]
 
   if (terms.length === 0) return [];
 
-  const like = `%${terms[0]}%`;
+  const likeConditions = terms.flatMap((term) => {
+    const like = `%${term}%`;
+    return [
+      sql`c.content ILIKE ${like}`,
+      sql`d.title ILIKE ${like}`,
+    ];
+  });
+  const contentMatch = sql.join(likeConditions, sql` OR `);
+  const faqMatch = sql.join(
+    terms.flatMap((term) => {
+      const like = `%${term}%`;
+      return [sql`question ILIKE ${like}`, sql`answer ILIKE ${like}`];
+    }),
+    sql` OR `,
+  );
+
+  const baseIds = input.knowledgeBaseIds ?? [];
+  const documentFilter =
+    baseIds.length > 0
+      ? sql` AND d.knowledge_base_id IN (${sql.join(
+          baseIds.map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )})`
+      : sql``;
+  const faqFilter =
+    baseIds.length > 0
+      ? sql` AND (knowledge_base_id IS NULL OR knowledge_base_id IN (${sql.join(
+          baseIds.map((id) => sql`${id}::uuid`),
+          sql`, `,
+        )}))`
+      : sql``;
+
   const result = await db.execute(sql`
     SELECT c.id, d.title, c.content, 0.3 AS score
     FROM knowledge_chunks c
     JOIN knowledge_documents d ON d.id = c.document_id
     WHERE c.tenant_id = ${input.tenantId}
-      AND (c.content ILIKE ${like} OR d.title ILIKE ${like})
+      AND (${contentMatch})${documentFilter}
     LIMIT ${input.topK ?? 6}
   `);
 
@@ -154,7 +202,8 @@ async function keywordSearch(input: RetrieveKnowledgeInput): Promise<RagSource[]
     FROM faqs
     WHERE tenant_id = ${input.tenantId}
       AND is_active = true
-      AND (question ILIKE ${like} OR answer ILIKE ${like})
+      AND status = 'active'
+      AND (${faqMatch})${faqFilter}
     LIMIT ${input.topK ?? 6}
   `);
 
@@ -309,32 +358,31 @@ export async function indexDocument(documentId: string): Promise<number> {
   if (!document) throw new Error("Documento não encontrado");
 
   try {
-    await db
-      .delete(knowledgeChunks)
-      .where(eq(knowledgeChunks.documentId, documentId));
-
     const chunks = chunkText(document.content);
-    if (chunks.length === 0) {
-      await db
-        .update(knowledgeDocuments)
-        .set({ status: "ready", error: null, updatedAt: new Date() })
-        .where(eq(knowledgeDocuments.id, documentId));
-      return 0;
-    }
 
-    const embeddings = await ollamaEmbed(chunks);
+    // Gera os embeddings antes de mexer nos chunks antigos para não perder
+    // conteúdo indexado caso o modelo falhe a meio.
+    const embeddings = chunks.length > 0 ? await ollamaEmbed(chunks) : [];
 
-    await db.insert(knowledgeChunks).values(
-      chunks.map((content, index) => ({
-        tenantId: document.tenantId,
-        documentId: document.id,
-        chunkIndex: index,
-        content,
-        tokenCount: Math.ceil(content.length / 4),
-        embedding: embeddings[index],
-        metadata: {},
-      })),
-    );
+    await db.transaction(async (tx) => {
+      await tx
+        .delete(knowledgeChunks)
+        .where(eq(knowledgeChunks.documentId, documentId));
+
+      if (chunks.length > 0) {
+        await tx.insert(knowledgeChunks).values(
+          chunks.map((content, index) => ({
+            tenantId: document.tenantId,
+            documentId: document.id,
+            chunkIndex: index,
+            content,
+            tokenCount: Math.ceil(content.length / 4),
+            embedding: embeddings[index],
+            metadata: {},
+          })),
+        );
+      }
+    });
 
     await db
       .update(knowledgeDocuments)

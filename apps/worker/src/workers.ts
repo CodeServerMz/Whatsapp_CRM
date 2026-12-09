@@ -10,19 +10,29 @@ import {
   processIndexExample,
   processIndexFaq,
 } from "./processors/indexing.js";
+import { processHistorySync } from "./processors/history-sync.js";
+import { processLearnHistory } from "./processors/history-learning.js";
+import { startMaintenance, stopMaintenance } from "./lib/maintenance.js";
 
-const connection = new IORedis(
-  process.env.REDIS_URL ?? "redis://localhost:6379",
-  { maxRetriesPerRequest: null },
-);
+const redisUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
 
 const workers: Worker[] = [];
+const connections: IORedis[] = [];
 
 function create(
   name: string,
-  processor: (job: { data: any }) => Promise<void>,
+  processor: (job: {
+    data: any;
+    attemptsMade?: number;
+    opts?: { attempts?: number };
+  }) => Promise<void>,
   concurrency = 2,
 ) {
+  // BullMQ usa comandos bloqueantes no Worker: cada worker precisa da sua
+  // própria conexão Redis para não bloquear os restantes.
+  const connection = new IORedis(redisUrl, { maxRetriesPerRequest: null });
+  connections.push(connection);
+
   const worker = new Worker(name, processor as any, {
     connection,
     concurrency,
@@ -45,21 +55,42 @@ function create(
   return worker;
 }
 
-create(QUEUE_NAMES.inbound, (job) => processInbound(job.data), 2);
-create(QUEUE_NAMES.outbound, (job) => processOutbound(job.data), 2);
+create(
+  QUEUE_NAMES.inbound,
+  (job) =>
+    processInbound(job.data, {
+      attempt: (job.attemptsMade ?? 0) + 1,
+      maxAttempts: job.opts?.attempts ?? 1,
+    }),
+  2,
+);
+create(
+  QUEUE_NAMES.outbound,
+  (job) =>
+    processOutbound(job.data, {
+      attempt: (job.attemptsMade ?? 0) + 1,
+      maxAttempts: job.opts?.attempts ?? 1,
+    }),
+  2,
+);
 create(QUEUE_NAMES.indexDocument, (job) => processIndexDocument(job.data), 1);
 create(QUEUE_NAMES.indexFaq, (job) => processIndexFaq(job.data), 1);
 create(QUEUE_NAMES.indexExample, (job) => processIndexExample(job.data), 1);
+create(QUEUE_NAMES.historySync, (job) => processHistorySync(job.data), 1);
+create(QUEUE_NAMES.learnHistory, (job) => processLearnHistory(job.data), 1);
+
+startMaintenance();
 
 console.log("CodeZapCRM worker iniciado");
 
 const shutdown = async (signal: string) => {
   console.log(`[worker] A encerrar (${signal})...`);
   try {
+    stopMaintenance();
     await Promise.all(workers.map((worker) => worker.close()));
+    await Promise.all(connections.map((conn) => conn.quit()));
     await closeQueues();
     await closeRealtime();
-    await connection.quit();
     await closeDb();
   } catch (error) {
     console.error("[worker] Erro no shutdown:", error);

@@ -1,7 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { db, tenants, users } from "@codezap/database";
-import { createUserSchema, tenantSettingsSchema } from "@codezap/shared";
+import {
+  createUserSchema,
+  tenantSettingsSchema,
+  updateUserSchema,
+} from "@codezap/shared";
 import { AppError, notFound } from "../lib/errors.js";
 import { hashPassword } from "../lib/passwords.js";
 
@@ -28,8 +32,13 @@ export default async function userRoutes(app: FastifyInstance) {
     "/",
     { preHandler: [app.requireRole("owner", "admin")] },
     async (request, reply) => {
-      const tenantId = request.authUser!.tenantId;
+      const auth = request.authUser!;
+      const tenantId = auth.tenantId;
       const input = createUserSchema.parse(request.body);
+
+      if (input.role === "owner" && auth.role !== "owner") {
+        throw new AppError("Só um owner pode criar outro owner", 403);
+      }
 
       const [existing] = await db
         .select({ id: users.id })
@@ -65,14 +74,10 @@ export default async function userRoutes(app: FastifyInstance) {
     "/:id",
     { preHandler: [app.requireRole("owner", "admin")] },
     async (request) => {
-      const tenantId = request.authUser!.tenantId;
+      const auth = request.authUser!;
+      const tenantId = auth.tenantId;
       const { id } = request.params as { id: string };
-      const body = request.body as {
-        name?: string;
-        role?: string;
-        status?: string;
-        password?: string;
-      };
+      const input = updateUserSchema.parse(request.body);
 
       const [existing] = await db
         .select()
@@ -81,11 +86,47 @@ export default async function userRoutes(app: FastifyInstance) {
         .limit(1);
       if (!existing) throw notFound("Utilizador");
 
-      const values: Record<string, unknown> = { updatedAt: new Date() };
-      if (body.name) values.name = body.name;
-      if (body.role) values.role = body.role;
-      if (body.status) values.status = body.status;
-      if (body.password) values.passwordHash = await hashPassword(body.password);
+      if (existing.role === "owner" && auth.role !== "owner") {
+        throw new AppError("Só um owner pode alterar outro owner", 403);
+      }
+      if (input.role === "owner" && auth.role !== "owner") {
+        throw new AppError("Só um owner pode promover outro owner", 403);
+      }
+
+      const removesActiveOwner =
+        existing.role === "owner" &&
+        ((input.role !== undefined && input.role !== "owner") ||
+          (input.status !== undefined && input.status !== "active"));
+      if (removesActiveOwner) {
+        const [{ count }] = await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(users)
+          .where(
+            and(
+              eq(users.tenantId, tenantId),
+              eq(users.role, "owner"),
+              eq(users.status, "active"),
+              ne(users.id, id),
+            ),
+          );
+        if (count === 0) {
+          throw new AppError("Não é possível remover o último owner ativo", 409);
+        }
+      }
+
+      const values: {
+        updatedAt: Date;
+        name?: string;
+        role?: string;
+        status?: string;
+        passwordHash?: string;
+      } = { updatedAt: new Date() };
+      if (input.name !== undefined) values.name = input.name;
+      if (input.role !== undefined) values.role = input.role;
+      if (input.status !== undefined) values.status = input.status;
+      if (input.password !== undefined) {
+        values.passwordHash = await hashPassword(input.password);
+      }
 
       const [user] = await db
         .update(users)

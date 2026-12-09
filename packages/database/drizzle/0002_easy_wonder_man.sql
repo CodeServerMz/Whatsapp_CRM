@@ -1,0 +1,1 @@
+ALTER TABLE "agents" ALTER COLUMN "model" SET DEFAULT 'qwen2.5:0.5b-instruct';

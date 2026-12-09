@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { contacts, conversations, db, messages } from "@codezap/database";
+import { messageUpdateSchema } from "@codezap/shared";
 import { AppError, notFound } from "../lib/errors.js";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 import { publishEvent } from "../lib/realtime.js";
@@ -23,7 +24,7 @@ export default async function messageRoutes(app: FastifyInstance) {
   app.patch("/:id", async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
-    const { body } = request.body as { body?: string };
+    const input = messageUpdateSchema.parse(request.body);
 
     const [message] = await db
       .select()
@@ -34,11 +35,10 @@ export default async function messageRoutes(app: FastifyInstance) {
     if (message.status !== "draft") {
       throw new AppError("Só é possível editar rascunhos", 409);
     }
-    if (!body?.trim()) throw new AppError("Mensagem vazia");
 
     const [updated] = await db
       .update(messages)
-      .set({ body: body.trim(), updatedAt: new Date() })
+      .set({ body: input.body.trim(), updatedAt: new Date() })
       .where(eq(messages.id, id))
       .returning();
 
@@ -76,7 +76,11 @@ export default async function messageRoutes(app: FastifyInstance) {
       .where(eq(messages.id, id))
       .returning();
 
-    await enqueue(QUEUE_NAMES.outbound, { messageId: id });
+    await enqueue(
+      QUEUE_NAMES.outbound,
+      { messageId: id },
+      { jobId: `outbound-${id}`, replaceExisting: true },
+    );
     await publishEvent(tenantId, "message.updated", { message: updated });
 
     return updated;

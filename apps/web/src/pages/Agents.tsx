@@ -68,7 +68,7 @@ const defaultForm: AgentForm = {
   temperature: 0.3,
   maxTokens: 160,
   systemPrompt:
-    "És um assistente de atendimento ao cliente. Responde em português de Moçambique, de forma clara e objetiva. Usa apenas a informação da base de conhecimento.",
+    "És um assistente de atendimento ao cliente. Responde em português de Moçambique, de forma clara e objetiva. Usa apenas a informação da base de conhecimento. Nunca inventes preços, prazos ou políticas; quando existirem nas fontes, usa-os.",
   mode: "approve",
   status: "active",
   isDefault: false,

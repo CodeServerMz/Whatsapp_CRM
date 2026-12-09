@@ -27,11 +27,59 @@ export interface WahaWebhookConfig {
   customHeaders?: { name: string; value: string }[];
 }
 
+export interface WahaNowebStoreConfig {
+  enabled: boolean;
+  /** Emula uma ligação desktop e recebe mais histórico (~1 ano vs ~3 meses). */
+  fullSync?: boolean;
+}
+
 export interface CreateWahaSessionInput {
   name: string;
   metadata?: Record<string, string>;
   webhooks?: WahaWebhookConfig[];
   start?: boolean;
+  /** Ativa o store do motor NOWEB para permitir ler chats/mensagens. */
+  nowebStore?: WahaNowebStoreConfig;
+}
+
+export interface WahaChat {
+  id: string;
+  name?: string | null;
+  picture?: string | null;
+  lastMessage?: WahaHistoryMessage | null;
+  _chat?: Record<string, unknown>;
+}
+
+export interface WahaHistoryMessage {
+  id: string;
+  timestamp: number;
+  from: string;
+  to?: string | null;
+  fromMe: boolean;
+  body?: string;
+  hasMedia?: boolean;
+  ack?: number;
+  ackName?: string;
+  replyTo?: { id?: string; body?: string; hasMedia?: boolean } | null;
+  _data?: Record<string, unknown>;
+}
+
+export interface WahaChatQuery {
+  limit?: number;
+  offset?: number;
+  // Varia com a versão da WAHA: versões recentes usam "conversationTimestamp",
+  // versões/documentação antigas referem "messageTimestamp".
+  sortBy?: "conversationTimestamp" | "messageTimestamp" | "id" | "name";
+  sortOrder?: "asc" | "desc";
+}
+
+export interface WahaChatMessagesQuery {
+  limit?: number;
+  offset?: number;
+  downloadMedia?: boolean;
+  fromMe?: boolean;
+  timestampGte?: number;
+  timestampLte?: number;
 }
 
 export interface WahaSendTextInput {
@@ -139,18 +187,71 @@ export class WahaClient {
           ]
         : undefined);
 
+    const config: Record<string, unknown> = {
+      metadata: input.metadata ?? {},
+      webhooks,
+      ignore: { status: true, channels: true, broadcast: true },
+    };
+
+    // O store do NOWEB tem de ser ativado na criação da sessão (antes do QR),
+    // caso contrário a WAHA não guarda chats/mensagens para leitura posterior.
+    if (input.nowebStore) {
+      config.noweb = {
+        store: {
+          enabled: input.nowebStore.enabled,
+          fullSync: input.nowebStore.fullSync ?? false,
+        },
+      };
+    }
+
     return this.request<WahaSession>("/api/sessions", {
       method: "POST",
       body: JSON.stringify({
         name: input.name,
         start: input.start ?? true,
-        config: {
-          metadata: input.metadata ?? {},
-          webhooks,
-          ignore: { status: true, channels: true, broadcast: true },
-        },
+        config,
       }),
     });
+  }
+
+  async getChats(
+    session: string,
+    query: WahaChatQuery = {},
+  ): Promise<WahaChat[]> {
+    const params = new URLSearchParams();
+    params.set("limit", String(query.limit ?? 100));
+    params.set("offset", String(query.offset ?? 0));
+    // Só envia a ordenação quando pedida: o nome do campo varia entre versões
+    // da WAHA (messageTimestamp vs conversationTimestamp) e enviar o errado
+    // devolve 400. Sem sortBy, a WAHA devolve as conversas mais recentes primeiro.
+    if (query.sortBy) params.set("sortBy", query.sortBy);
+    if (query.sortOrder) params.set("sortOrder", query.sortOrder);
+
+    const response = await this.request<unknown>(
+      `/api/${encodeURIComponent(session)}/chats?${params.toString()}`,
+    );
+    return normalizeList<WahaChat>(response, ["chats"]);
+  }
+
+  async getChatMessages(
+    session: string,
+    chatId: string,
+    query: WahaChatMessagesQuery = {},
+  ): Promise<WahaHistoryMessage[]> {
+    const params = new URLSearchParams();
+    params.set("limit", String(query.limit ?? 100));
+    params.set("offset", String(query.offset ?? 0));
+    params.set("downloadMedia", String(query.downloadMedia ?? false));
+    if (query.fromMe !== undefined) params.set("filter.fromMe", String(query.fromMe));
+    if (query.timestampGte !== undefined)
+      params.set("filter.timestamp.gte", String(query.timestampGte));
+    if (query.timestampLte !== undefined)
+      params.set("filter.timestamp.lte", String(query.timestampLte));
+
+    const response = await this.request<unknown>(
+      `/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages?${params.toString()}`,
+    );
+    return normalizeList<WahaHistoryMessage>(response, ["messages"]);
   }
 
   async startSession(name: string) {
@@ -296,6 +397,21 @@ export class WahaClient {
       contentType: response.headers.get("content-type") ?? "application/octet-stream",
     };
   }
+}
+
+/**
+ * A WAHA pode devolver uma lista direta ou um objeto com a lista numa
+ * propriedade (varia entre motores/versões). Normaliza para um array.
+ */
+function normalizeList<T>(response: unknown, keys: string[]): T[] {
+  if (Array.isArray(response)) return response as T[];
+  if (response && typeof response === "object") {
+    for (const key of keys) {
+      const value = (response as Record<string, unknown>)[key];
+      if (Array.isArray(value)) return value as T[];
+    }
+  }
+  return [];
 }
 
 export function verifyWahaWebhook(

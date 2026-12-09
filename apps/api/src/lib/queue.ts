@@ -8,6 +8,8 @@ export const QUEUE_NAMES = {
   indexDocument: "index-document",
   indexFaq: "index-faq",
   indexExample: "index-example",
+  historySync: "sync-history",
+  learnHistory: "learn-history",
 } as const;
 
 let connection: IORedis | null = null;
@@ -32,12 +34,34 @@ export function getQueue(name: string): Queue {
   return queue;
 }
 
-export async function enqueue<T extends object>(name: string, data: T): Promise<void> {
-  await getQueue(name).add(name, data, {
+export async function enqueue<T extends object>(
+  name: string,
+  data: T,
+  options?: { jobId?: string; delayMs?: number; replaceExisting?: boolean },
+): Promise<void> {
+  const queue = getQueue(name);
+
+  // Permite reenfileirar uma mensagem já tentada (ex.: reaprovar uma mensagem
+  // que falhou). Sem remover o job antigo, o BullMQ ignoraria o mesmo jobId.
+  if (options?.jobId && options.replaceExisting) {
+    const existing = await queue.getJob(options.jobId).catch(() => undefined);
+    if (existing) {
+      const state = await existing.getState().catch(() => "unknown");
+      if (state !== "active") {
+        await existing.remove().catch(() => undefined);
+      }
+    }
+  }
+
+  await queue.add(name, data, {
     attempts: 3,
     backoff: { type: "exponential", delay: 3000 },
     removeOnComplete: 500,
     removeOnFail: 1000,
+    ...(options?.jobId ? { jobId: options.jobId } : {}),
+    ...(options?.delayMs && options.delayMs > 0
+      ? { delay: options.delayMs }
+      : {}),
   });
 }
 

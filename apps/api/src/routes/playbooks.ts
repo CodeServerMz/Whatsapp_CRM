@@ -28,7 +28,10 @@ export default async function playbookRoutes(app: FastifyInstance) {
     return playbook;
   });
 
-  app.post("/", async (request, reply) => {
+  app.post(
+    "/",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const input = playbookCreateSchema.parse(request.body);
     const [playbook] = await db
@@ -44,9 +47,13 @@ export default async function playbookRoutes(app: FastifyInstance) {
       })
       .returning();
     return reply.code(201).send(playbook);
-  });
+    },
+  );
 
-  app.patch("/:id", async (request) => {
+  app.patch(
+    "/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const input = playbookUpdateSchema.parse(request.body);
@@ -62,14 +69,19 @@ export default async function playbookRoutes(app: FastifyInstance) {
       .returning();
     if (!playbook) throw notFound("Playbook");
     return playbook;
-  });
+    },
+  );
 
-  app.delete("/:id", async (request, reply) => {
+  app.delete(
+    "/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     await db
       .delete(playbooks)
       .where(and(eq(playbooks.id, id), eq(playbooks.tenantId, tenantId)));
     return reply.code(204).send();
-  });
+    },
+  );
 }

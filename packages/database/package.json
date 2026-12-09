@@ -16,7 +16,7 @@
     "studio": "drizzle-kit studio",
     "seed": "tsx src/seed.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "echo database: no lint",
+    "lint": "eslint . --max-warnings=0",
     "build": "echo database: source-only"
   },
   "dependencies": {

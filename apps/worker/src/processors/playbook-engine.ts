@@ -91,12 +91,59 @@ async function advance(
   let state = { ...(run.state ?? {}) };
   let handled = false;
 
+  // Se o passo anterior era uma pergunta, a mensagem atual é a resposta.
+  const awaitingKey =
+    typeof state.__awaitingStep === "string" ? state.__awaitingStep : null;
+  if (awaitingKey) {
+    const answeredIndex = steps.findIndex(
+      (candidate, index) => stepKey(candidate, index) === awaitingKey,
+    );
+    const answered = answeredIndex >= 0 ? steps[answeredIndex] : undefined;
+    if (answered?.field) {
+      state = { ...state, [answered.field]: context.messageBody };
+    }
+    delete state.__awaitingStep;
+    stepIndex = Math.max(stepIndex, answeredIndex + 1);
+    handled = true;
+    await persistRun(
+      run.id,
+      stepIndex,
+      state,
+      stepIndex >= steps.length ? "completed" : "running",
+    );
+  }
+
   while (stepIndex < steps.length) {
     const step = steps[stepIndex];
     const type = (step.type ?? "message").toLowerCase();
     const text = getStepText(step);
 
-    if (type === "collect" || type === "input" || type === "field") {
+    if (
+      type === "question" ||
+      type === "collect" ||
+      type === "input" ||
+      type === "field"
+    ) {
+      if (text) {
+        // Envia a pergunta e fica à espera da resposta no próximo turno.
+        await sendPlaybookMessage(context, playbook, step, text, stepIndex);
+        handled = true;
+        if (step.field) {
+          state = { ...state, __awaitingStep: stepKey(step, stepIndex) };
+          await persistRun(run.id, stepIndex, state, "running");
+        } else {
+          stepIndex += 1;
+          await persistRun(
+            run.id,
+            stepIndex,
+            state,
+            stepIndex >= steps.length ? "completed" : "running",
+          );
+        }
+        return true;
+      }
+
+      // Passo de captura sem pergunta: guarda já a mensagem atual.
       if (step.field) {
         state = { ...state, [step.field]: context.messageBody };
       }
@@ -152,6 +199,10 @@ async function advance(
   }
 
   return handled;
+}
+
+function stepKey(step: PlaybookStep, index: number): string {
+  return step.id ? `id:${step.id}` : `index:${index}`;
 }
 
 async function sendPlaybookMessage(
@@ -213,7 +264,11 @@ async function sendPlaybookMessage(
   }
 
   if (autoSend) {
-    await enqueue(QUEUE_NAMES.outbound, { messageId: outbound.id });
+    await enqueue(
+      QUEUE_NAMES.outbound,
+      { messageId: outbound.id },
+      { jobId: `outbound-${outbound.id}` },
+    );
   }
 }
 

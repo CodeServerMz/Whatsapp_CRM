@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
+  Check,
   FileText,
+  GraduationCap,
   HelpCircle,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { Faq, KnowledgeBase, KnowledgeDocument } from "../lib/types";
@@ -28,7 +32,7 @@ import {
 } from "../components/ui";
 import { formatDate } from "../lib/utils";
 
-type Tab = "bases" | "faqs" | "search";
+type Tab = "bases" | "faqs" | "learning" | "search";
 
 export default function Knowledge() {
   const [tab, setTab] = useState<Tab>("bases");
@@ -36,6 +40,11 @@ export default function Knowledge() {
   const [selectedBase, setSelectedBase] = useState<string>("");
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([]);
   const [faqs, setFaqs] = useState<Faq[]>([]);
+  const [pending, setPending] = useState<Faq[]>([]);
+  const [loadingPending, setLoadingPending] = useState(false);
+  const [mining, setMining] = useState(false);
+  const [approvingAll, setApprovingAll] = useState(false);
+  const [processingFaqId, setProcessingFaqId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [error, setError] = useState("");
@@ -107,6 +116,23 @@ export default function Knowledge() {
   useEffect(() => {
     void loadDocuments(selectedBase);
   }, [selectedBase, loadDocuments]);
+
+  const loadPending = useCallback(async () => {
+    setLoadingPending(true);
+    try {
+      const data = await api.get<Faq[]>("/knowledge/faqs?status=pending");
+      setPending(data);
+      setError("");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingPending(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === "learning") void loadPending();
+  }, [tab, loadPending]);
 
   const createBase = async () => {
     try {
@@ -250,6 +276,7 @@ export default function Knowledge() {
       }
       setFaqModal(false);
       await loadBases();
+      await loadPending();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -264,6 +291,73 @@ export default function Knowledge() {
       setFaqs((current) => current.filter((item) => item.id !== faq.id));
     } catch (err) {
       setError((err as Error).message);
+    }
+  };
+
+  const learnFromHistory = async () => {
+    setMining(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api.post<{ maxPairs: number }>(
+        "/knowledge/learn-from-history",
+        {},
+      );
+      setNotice(
+        `Extração iniciada (até ${result.maxPairs} pares). As sugestões aparecem aqui em alguns segundos.`,
+      );
+      // A extração corre no worker; dá-lhe tempo antes de recarregar.
+      window.setTimeout(() => {
+        void loadBases();
+        void loadPending();
+      }, 4000);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setMining(false);
+    }
+  };
+
+  const setSuggestionStatus = async (
+    faq: Faq,
+    status: "active" | "rejected",
+  ) => {
+    setProcessingFaqId(faq.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/knowledge/faqs/${faq.id}`, { status });
+      setPending((current) => current.filter((item) => item.id !== faq.id));
+      if (status === "active") {
+        await loadBases();
+        setNotice("Sugestão aprovada e enviada para indexação.");
+      } else {
+        setNotice("Sugestão rejeitada.");
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setProcessingFaqId(null);
+    }
+  };
+
+  const approveAllSuggestions = async () => {
+    if (pending.length === 0) return;
+    setApprovingAll(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api.post<{ updated: number }>(
+        "/knowledge/faqs/bulk-status",
+        { status: "active" },
+      );
+      setPending([]);
+      await loadBases();
+      setNotice(`${result.updated} sugestões aprovadas e enviadas para indexação.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setApprovingAll(false);
     }
   };
 
@@ -287,6 +381,9 @@ export default function Knowledge() {
   const statusTone = (status: string) =>
     status === "ready" ? "green" : status === "failed" ? "red" : "yellow";
 
+  // As sugestões pendentes vivem no separador "Aprendido do histórico".
+  const visibleFaqs = faqs.filter((faq) => faq.status !== "pending");
+
   return (
     <div className="space-y-5 p-4 sm:p-6">
       <PageHeader
@@ -306,6 +403,7 @@ export default function Knowledge() {
           [
             { key: "bases", label: "Documentos", icon: FileText },
             { key: "faqs", label: "FAQs", icon: HelpCircle },
+            { key: "learning", label: "Aprendido do histórico", icon: GraduationCap },
             { key: "search", label: "Testar pesquisa", icon: Search },
           ] as { key: Tab; label: string; icon: any }[]
         ).map((item) => (
@@ -490,7 +588,7 @@ export default function Knowledge() {
               <Plus className="h-4 w-4" /> Nova FAQ
             </Button>
           </div>
-          {faqs.length === 0 ? (
+          {visibleFaqs.length === 0 ? (
             <EmptyState
               icon={<HelpCircle className="h-8 w-8" />}
               title="Sem FAQs"
@@ -498,7 +596,7 @@ export default function Knowledge() {
             />
           ) : (
             <div className="divide-y divide-slate-100">
-              {faqs.map((faq) => (
+              {visibleFaqs.map((faq) => (
                 <div key={faq.id} className="flex items-start gap-3 px-4 py-4">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-slate-800">
@@ -508,8 +606,20 @@ export default function Knowledge() {
                       {faq.answer}
                     </p>
                     <div className="mt-2 flex gap-2">
-                      <Badge tone={faq.isActive ? "green" : "slate"}>
-                        {faq.isActive ? "Ativa" : "Inativa"}
+                      <Badge
+                        tone={
+                          faq.status === "active"
+                            ? "green"
+                            : faq.status === "pending"
+                              ? "yellow"
+                              : "slate"
+                        }
+                      >
+                        {faq.status === "active"
+                          ? "Ativa"
+                          : faq.status === "pending"
+                            ? "Pendente"
+                            : "Rejeitada"}
                       </Badge>
                       {faq.knowledgeBaseId && (
                         <Badge tone="blue">
@@ -531,6 +641,119 @@ export default function Knowledge() {
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      ) : tab === "learning" ? (
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold">Aprendido do histórico</h2>
+              <p className="text-xs text-slate-400">
+                Pares pergunta/resposta extraídos das conversas antigas. Só as
+                sugestões aprovadas são usadas pela IA.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={loadingPending}
+                onClick={() => void loadPending()}
+              >
+                {loadingPending ? (
+                  <Spinner className="h-4 w-4" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
+                )}
+                Atualizar
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={pending.length === 0 || approvingAll}
+                onClick={() => void approveAllSuggestions()}
+              >
+                {approvingAll ? (
+                  <Spinner className="h-4 w-4" />
+                ) : (
+                  <Check className="h-4 w-4" />
+                )}
+                Aprovar todas
+              </Button>
+              <Button size="sm" disabled={mining} onClick={() => void learnFromHistory()}>
+                {mining ? (
+                  <Spinner className="h-4 w-4 border-white/40 border-t-white" />
+                ) : (
+                  <GraduationCap className="h-4 w-4" />
+                )}
+                Aprender do histórico
+              </Button>
+            </div>
+          </div>
+          {loadingPending ? (
+            <Loading />
+          ) : pending.length === 0 ? (
+            <EmptyState
+              icon={<GraduationCap className="h-8 w-8" />}
+              title="Sem sugestões pendentes"
+              description="Carrega em «Aprender do histórico» para extrair pares das conversas já importadas."
+            />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {pending.map((faq) => (
+                <div key={faq.id} className="flex items-start gap-3 px-4 py-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-slate-800">
+                      {faq.question}
+                    </p>
+                    <p className="mt-1 whitespace-pre-wrap text-sm text-slate-500">
+                      {faq.answer}
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Badge tone="yellow">Pendente</Badge>
+                      <Badge tone="blue">
+                        {bases.find((b) => b.id === faq.knowledgeBaseId)?.name ??
+                          "Base"}
+                      </Badge>
+                      <span className="text-xs text-slate-400">
+                        {formatDate(faq.createdAt)}
+                      </span>
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={processingFaqId === faq.id}
+                    title="Editar antes de aprovar"
+                    onClick={() => openFaq(faq)}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={processingFaqId === faq.id}
+                    title="Aprovar"
+                    onClick={() => void setSuggestionStatus(faq, "active")}
+                  >
+                    {processingFaqId === faq.id ? (
+                      <Spinner className="h-4 w-4" />
+                    ) : (
+                      <Check className="h-4 w-4 text-emerald-600" />
+                    )}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={processingFaqId === faq.id}
+                    title="Rejeitar"
+                    onClick={() => void setSuggestionStatus(faq, "rejected")}
+                  >
+                    <X className="h-4 w-4 text-red-500" />
+                  </Button>
                 </div>
               ))}
             </div>

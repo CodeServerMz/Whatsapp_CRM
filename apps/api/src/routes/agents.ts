@@ -17,7 +17,7 @@ import {
   type RagSource,
 } from "@codezap/shared";
 import { generateReply, retrieveKnowledge, retrieveLearningExamples } from "@codezap/ai";
-import { AppError, notFound } from "../lib/errors.js";
+import { notFound } from "../lib/errors.js";
 
 async function loadAgent(tenantId: string, id: string) {
   const [agent] = await db
@@ -111,7 +111,10 @@ export default async function agentRoutes(app: FastifyInstance) {
     return loadAgent(request.authUser!.tenantId, id);
   });
 
-  app.post("/", async (request, reply) => {
+  app.post(
+    "/",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const input = agentCreateSchema.parse(request.body);
 
@@ -163,9 +166,13 @@ export default async function agentRoutes(app: FastifyInstance) {
     });
 
     return reply.code(201).send(await loadAgent(tenantId, result.id));
-  });
+    },
+  );
 
-  app.patch("/:id", async (request) => {
+  app.patch(
+    "/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const input = agentUpdateSchema.parse(request.body);
@@ -223,9 +230,13 @@ export default async function agentRoutes(app: FastifyInstance) {
     });
 
     return loadAgent(tenantId, result.id);
-  });
+    },
+  );
 
-  app.delete("/:id", async (request, reply) => {
+  app.delete(
+    "/:id",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request, reply) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const [agent] = await db
@@ -236,7 +247,8 @@ export default async function agentRoutes(app: FastifyInstance) {
     if (!agent) throw notFound("Agente");
     await db.delete(agents).where(eq(agents.id, id));
     return reply.code(204).send();
-  });
+    },
+  );
 
   app.get("/:id/versions", async (request) => {
     const tenantId = request.authUser!.tenantId;
@@ -249,7 +261,10 @@ export default async function agentRoutes(app: FastifyInstance) {
       .orderBy(desc(agentVersions.version), desc(agentVersions.createdAt));
   });
 
-  app.post("/:id/versions/:versionId/rollback", async (request) => {
+  app.post(
+    "/:id/versions/:versionId/rollback",
+    { preHandler: [app.requireRole("owner", "admin")] },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id, versionId } = request.params as { id: string; versionId: string };
     await loadAgent(tenantId, id);
@@ -309,9 +324,13 @@ export default async function agentRoutes(app: FastifyInstance) {
     });
 
     return loadAgent(tenantId, id);
-  });
+    },
+  );
 
-  app.post("/:id/test", async (request) => {
+  app.post(
+    "/:id/test",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (request) => {
     const tenantId = request.authUser!.tenantId;
     const { id } = request.params as { id: string };
     const input = agentTestSchema.parse(request.body);
@@ -368,7 +387,8 @@ export default async function agentRoutes(app: FastifyInstance) {
       })),
       examplesUsed: examples.length,
     };
-  });
+    },
+  );
 
   app.get("/:id/knowledge-bases", async (request) => {
     const tenantId = request.authUser!.tenantId;

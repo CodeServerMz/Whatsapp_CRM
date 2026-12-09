@@ -5,7 +5,7 @@ import { ollamaHealth } from "@codezap/ai";
 import { waha } from "@codezap/waha";
 
 export default async function healthRoutes(app: FastifyInstance) {
-  app.get("/", async () => {
+  app.get("/", async (_request, reply) => {
     const checks: Record<string, boolean> = { api: true, database: false, ollama: false, waha: false };
 
     try {
@@ -28,8 +28,17 @@ export default async function healthRoutes(app: FastifyInstance) {
     }
 
     const ok = checks.api && checks.database;
+    if (!ok) {
+      return reply
+        .code(503)
+        .send({
+          status: "unhealthy",
+          checks,
+          timestamp: new Date().toISOString(),
+        });
+    }
     return {
-      status: ok ? "ok" : "degraded",
+      status: "ok",
       checks,
       timestamp: new Date().toISOString(),
     };

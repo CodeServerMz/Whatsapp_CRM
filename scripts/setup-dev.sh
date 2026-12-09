@@ -31,16 +31,18 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 
-echo "==> A gerar migrações Drizzle"
-npm run db:generate
-
 echo "==> A aplicar migrações"
 npm run db:migrate
 
 echo "==> A popular dados de demonstração"
 npm run db:seed
 
-cat <<'EOF'
+API_PORT="$(grep -E '^API_PORT=' .env | cut -d= -f2- || true)"
+WAHA_PORT="$(grep -E '^WAHA_PORT=' .env | cut -d= -f2- || true)"
+API_PORT="${API_PORT:-3333}"
+WAHA_PORT="${WAHA_PORT:-3000}"
+
+cat <<EOF
 
 ==> Setup concluído.
 
@@ -56,10 +58,12 @@ Login demo:
   admin@codezap.local / admin123
   agente@codezap.local / agent123
 
-WAHA:    http://localhost:3000  (admin / codezap)
-API:     http://localhost:3333/health
+WAHA:    http://localhost:${WAHA_PORT}  (admin / codezap)
+API:     http://localhost:${API_PORT}/health
 Web:     http://localhost:5173
 
-Lembra-te de configurar OLLAMA_BASE_URL para a tua instância Ollama
-(esta máquina não tem RAM suficiente para correr modelos localmente).
+Se ainda não tens os modelos Ollama, corre:
+  npm run ai:pull
+(ou define OLLAMA_BASE_URL para uma instância externa)
+
 EOF

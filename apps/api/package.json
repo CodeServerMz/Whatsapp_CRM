@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "echo api: no lint",
+    "lint": "eslint . --max-warnings=0",
     "build": "echo \"api: no build (runtime tsx)\""
   },
   "dependencies": {

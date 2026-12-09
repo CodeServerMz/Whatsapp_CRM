@@ -7,10 +7,14 @@ import {
   type AgentPromptConfig,
   type LearningExamplePrompt,
 } from "./prompt.js";
+import { sourcesCoverQuery } from "./grounding.js";
 
 export * from "./ollama.js";
 export * from "./prompt.js";
 export * from "./rag.js";
+export * from "./history-learning.js";
+export * from "./inbound-batch.js";
+export * from "./grounding.js";
 
 export interface GenerateReplyInput {
   agent: AgentPromptConfig;
@@ -20,6 +24,8 @@ export interface GenerateReplyInput {
   sources: RagSource[];
   examples: LearningExamplePrompt[];
   playbookContext?: string | null;
+  /** True quando várias mensagens seguidas do cliente foram juntas num turno. */
+  multiMessage?: boolean;
 }
 
 export interface GenerateReplyOutput extends AiReply {
@@ -43,6 +49,10 @@ const FACTUAL_KEYWORDS = [
   "morada",
   "endereço",
   "endereco",
+  "localização",
+  "localizacao",
+  "onde",
+  "quem",
   "aberto",
   "aberta",
   "fechado",
@@ -74,31 +84,44 @@ export async function generateReply(
 ): Promise<GenerateReplyOutput> {
   const model = input.agent.model ?? process.env.OLLAMA_CHAT_MODEL ?? "qwen2.5:1.5b-instruct";
   const startedAt = Date.now();
+  const factual = isFactualQuestion(input.message);
+  // Em perguntas factuais (horário, morada, preço…), se nenhuma fonte partilha
+  // sequer uma palavra relevante com a pergunta, não deixamos o modelo
+  // inventar: tratamos como "sem fontes" e encaminhamos para um humano.
+  const sources =
+    factual && !sourcesCoverQuery(input.message, input.sources)
+      ? []
+      : input.sources;
 
   const messages: OllamaMessage[] = buildMessages({
     agent: input.agent,
     companyName: input.companyName,
-    sources: input.sources,
+    sources,
     examples: input.examples,
     history: input.history,
     message: input.message,
     playbookContext: input.playbookContext,
+    multiMessage: input.multiMessage,
   });
 
   const raw = await ollamaChat(messages, {
     model,
     temperature: input.agent.temperature,
-    maxTokens: input.agent.maxTokens,
+    // Limita o tamanho da resposta: modelos pequenos tendem a entrar em
+    // repetições longas, o que aumenta a latência e quebra o JSON. Respeita
+    // a configuração do agente (o default da BD é 600), dentro de limites
+    // seguros.
+    maxTokens: Math.min(Math.max(input.agent.maxTokens ?? 600, 64), 1024),
     json: true,
   });
 
-  const parsed = parseAiReply(raw, input.sources);
+  const parsed = parseAiReply(raw, sources);
 
   if (shouldHandoffByKeyword(input.message)) {
     parsed.handoff = true;
   }
 
-  if (input.sources.length === 0 && isFactualQuestion(input.message)) {
+  if (sources.length === 0 && factual) {
     parsed.handoff = true;
     parsed.confidence = Math.min(parsed.confidence, 0.4);
     if (parsed.reply) {
@@ -113,7 +136,7 @@ export async function generateReply(
   }
 
   if (parsed.usedSources.length === 0) {
-    parsed.usedSources = input.sources.map((source) => source.title);
+    parsed.usedSources = sources.map((source) => source.title);
   }
 
   return {

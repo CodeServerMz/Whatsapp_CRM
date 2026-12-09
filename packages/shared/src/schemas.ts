@@ -7,6 +7,7 @@ import {
   FEEDBACK_RATINGS,
   PLAYBOOK_STATUSES,
   USER_ROLES,
+  USER_STATUSES,
 } from "./constants.js";
 
 const id = z.string().uuid();
@@ -35,6 +36,13 @@ export const createUserSchema = z.object({
   role: z.enum(USER_ROLES).default("agent"),
 });
 
+export const updateUserSchema = z.object({
+  name: z.string().min(2).max(120).optional(),
+  role: z.enum(USER_ROLES).optional(),
+  status: z.enum(USER_STATUSES).optional(),
+  password: z.string().min(6).max(128).optional(),
+});
+
 export const contactCreateSchema = z.object({
   phone: z.string().min(5).max(30),
   name: z.string().max(120).optional().nullable(),
@@ -56,6 +64,10 @@ export const conversationUpdateSchema = z.object({
 export const sendMessageSchema = z.object({
   body: z.string().min(1).max(4096),
   replyToId: id.optional().nullable(),
+});
+
+export const messageUpdateSchema = z.object({
+  body: z.string().min(1).max(4096),
 });
 
 export const agentCreateSchema = z.object({
@@ -141,6 +153,23 @@ export const faqCreateSchema = z.object({
   agentId: id.optional().nullable(),
 });
 
+export const FAQ_STATUSES = ["pending", "active", "rejected"] as const;
+
+export const faqUpdateSchema = faqCreateSchema.partial().extend({
+  status: z.enum(FAQ_STATUSES).optional(),
+});
+
+export const faqBulkStatusSchema = z.object({
+  status: z.enum(FAQ_STATUSES),
+  ids: z.array(id).min(1).max(500).optional(),
+});
+
+export const learnFromHistorySchema = z.object({
+  agentId: id.optional().nullable(),
+  knowledgeBaseId: id.optional().nullable(),
+  maxPairs: z.number().int().min(1).max(1000).default(200),
+});
+
 export const feedbackCreateSchema = z.object({
   messageId: id,
   rating: z.enum(FEEDBACK_RATINGS),
@@ -182,6 +211,10 @@ export const playbookUpdateSchema = playbookCreateSchema.partial();
 export const wahaSessionCreateSchema = z.object({
   label: z.string().min(1).max(120),
   isDefault: z.boolean().default(false),
+  // Ativa o store do NOWEB e importa o histórico ao ligar.
+  syncHistory: z.boolean().default(true),
+  // true ≈ 1 ano de histórico; false ≈ 3 meses.
+  fullSync: z.boolean().default(false),
 });
 
 export const wahaPairingCodeSchema = z.object({
