@@ -1,6 +1,12 @@
 import type { FastifyInstance } from "fastify";
-import { and, eq } from "drizzle-orm";
-import { contacts, conversations, db, messages } from "@codezap/database";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import {
+  contacts,
+  conversations,
+  db,
+  messages,
+  whatsappSessions,
+} from "@codezap/database";
 import { messageUpdateSchema } from "@codezap/shared";
 import { AppError, notFound } from "../lib/errors.js";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
@@ -8,6 +14,41 @@ import { publishEvent } from "../lib/realtime.js";
 
 export default async function messageRoutes(app: FastifyInstance) {
   app.addHook("preHandler", app.authenticate);
+
+  // Fila de aprovação: rascunhos da IA e mensagens que falharam ao enviar,
+  // com o contexto necessário para decidir sem abrir cada conversa.
+  app.get("/queue", async (request) => {
+    const tenantId = request.authUser!.tenantId;
+    return db
+      .select({
+        id: messages.id,
+        conversationId: messages.conversationId,
+        body: messages.body,
+        status: messages.status,
+        aiMetadata: messages.aiMetadata,
+        createdAt: messages.createdAt,
+        conversationStatus: conversations.status,
+        contactName: contacts.name,
+        contactPushName: contacts.pushName,
+        contactPhone: contacts.phone,
+        sessionLabel: whatsappSessions.label,
+      })
+      .from(messages)
+      .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+      .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+      .innerJoin(
+        whatsappSessions,
+        eq(whatsappSessions.id, conversations.sessionId),
+      )
+      .where(
+        and(
+          eq(messages.tenantId, tenantId),
+          eq(messages.direction, "outbound"),
+          inArray(messages.status, ["draft", "failed"]),
+        ),
+      )
+      .orderBy(asc(messages.createdAt));
+  });
 
   app.get("/:id", async (request) => {
     const tenantId = request.authUser!.tenantId;
@@ -106,7 +147,7 @@ export default async function messageRoutes(app: FastifyInstance) {
     const [updated] = await db
       .update(messages)
       .set({
-        status: "failed",
+        status: "cancelled",
         aiMetadata: {
           ...(message.aiMetadata ?? {}),
           rejectedBy: request.authUser!.sub,

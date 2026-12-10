@@ -49,6 +49,9 @@ export const users = pgTable("users", {
     .references(() => tenants.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   email: text("email").notNull(),
+  // Telefone/WhatsApp (formato internacional, ex.: 25884xxxxxxx) usado para
+  // receber escalações quando a IA não souber responder.
+  phone: text("phone"),
   passwordHash: text("password_hash").notNull(),
   role: text("role").notNull().default("agent"),
   status: text("status").notNull().default("active"),
@@ -463,3 +466,39 @@ export const auditLogs = pgTable("audit_logs", {
   // Apoia a limpeza periódica por idade (retenção).
   index("audit_logs_created_idx").on(t.createdAt),
 ]);
+
+// Pedidos de escalação quando a IA não sabe responder: notifica alguém da
+// equipa (WhatsApp prioritário, depois email) e regista o desfecho.
+export const escalationRequests = pgTable("escalation_requests", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  conversationId: uuid("conversation_id")
+    .notNull()
+    .references(() => conversations.id, { onDelete: "cascade" }),
+  // Mensagem inbound que originou a dúvida (quando aplicável).
+  messageId: uuid("message_id").references(() => messages.id, {
+    onDelete: "set null",
+  }),
+  assignedUserId: uuid("assigned_user_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  channel: text("channel").notNull().default("whatsapp"), // whatsapp|email
+  status: text("status").notNull().default("pending"), // pending|notified|answered|failed|skipped
+  reason: text("reason"),
+  question: text("question").notNull().default(""),
+  context: text("context").notNull().default(""),
+  // Resposta dada pela equipa (preenchida quando respondem no CRM).
+  answer: text("answer"),
+  notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+  error: text("error"),
+  metadata: jsonb("metadata").$type<Record<string, unknown>>().default({}),
+  ...timestamps,
+}, (t) => [
+  index("escalation_requests_tenant_idx").on(t.tenantId),
+  index("escalation_requests_conversation_idx").on(t.conversationId),
+  index("escalation_requests_status_idx").on(t.status, t.createdAt),
+]);
+

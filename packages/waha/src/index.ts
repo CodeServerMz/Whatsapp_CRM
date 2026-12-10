@@ -90,6 +90,24 @@ export interface WahaSendTextInput {
   linkPreview?: boolean;
 }
 
+function compactBody(text: string): string {
+  if (!text) return "";
+  try {
+    const data = JSON.parse(text) as Record<string, unknown>;
+    const response = data?.response as Record<string, unknown> | undefined;
+    const msg =
+      (typeof response?.error === "string" && response.error) ||
+      (typeof response?.message === "string" && response.message) ||
+      (typeof data?.error === "string" && data.error) ||
+      (typeof data?.message === "string" && data.message);
+    if (typeof msg === "string" && msg.trim()) return msg.trim().slice(0, 200);
+  } catch {
+    /* not json */
+  }
+  const plain = text.replace(/\s+/g, " ").trim();
+  return plain.length > 200 ? `${plain.slice(0, 200)}…` : plain;
+}
+
 export class WahaError extends Error {
   constructor(
     message: string,
@@ -135,8 +153,9 @@ export class WahaClient {
 
     const text = await response.text();
     if (!response.ok) {
+      const detail = compactBody(text);
       throw new WahaError(
-        `WAHA ${init.method ?? "GET"} ${path} falhou (${response.status})`,
+        `WAHA ${init.method ?? "GET"} ${path} falhou (${response.status})${detail ? `: ${detail}` : ""}`,
         response.status,
         text,
       );

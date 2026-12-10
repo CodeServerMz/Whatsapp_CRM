@@ -18,10 +18,12 @@
     "bullmq": "^5.34.3",
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.45.4",
-    "ioredis": "^5.4.2"
+    "ioredis": "^5.4.2",
+    "nodemailer": "^6.10.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/nodemailer": "^6.4.24",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

@@ -10,6 +10,7 @@ import Agents from "./pages/Agents";
 import Knowledge from "./pages/Knowledge";
 import Playbooks from "./pages/Playbooks";
 import Feedback from "./pages/Feedback";
+import Escalations from "./pages/Escalations";
 import Settings from "./pages/Settings";
 
 function ProtectedRoute() {
@@ -42,6 +43,7 @@ export default function App() {
               <Route path="knowledge" element={<Knowledge />} />
               <Route path="playbooks" element={<Playbooks />} />
               <Route path="feedback" element={<Feedback />} />
+              <Route path="escalations" element={<Escalations />} />
               <Route path="settings" element={<Settings />} />
             </Route>
           </Route>

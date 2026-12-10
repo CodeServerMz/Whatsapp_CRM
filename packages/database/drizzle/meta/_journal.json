@@ -57,6 +57,13 @@
       "when": 1796798443561,
       "tag": "0007_brainy_bushwacker",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796889162561,
+      "tag": "0008_spotty_blur",
+      "breakpoints": true
     }
   ]
 }

@@ -18,6 +18,7 @@ import {
 import type { RagSource } from "@codezap/shared";
 import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
+import type { EscalationJob } from "./escalation.js";
 import { publishEvent } from "../lib/realtime.js";
 import { downloadInboundMedia } from "../lib/media.js";
 import { runPlaybookTurn } from "./playbook-engine.js";
@@ -92,9 +93,10 @@ export async function processInbound(
     if (isFinalAttempt) {
       // Esgotámos as tentativas: encaminhamos para um humano e fechamos o lote
       // para não ficar em ciclo infinito.
-      await markPending(anchor.tenantId, anchor.conversationId, "erro_ia").catch(
-        () => undefined,
-      );
+      await markPending(anchor.tenantId, anchor.conversationId, "erro_ia", {
+        question: buildBatchedInboundMessage(batch),
+        messageId: batch[batch.length - 1]?.id,
+      }).catch(() => undefined);
       await markInboundProcessed(ids);
     } else {
       // Libertamos o lease para o BullMQ reprocessar.
@@ -246,12 +248,15 @@ async function handleInboundBatch(
     .orderBy(desc(agents.isDefault), desc(agents.version))
     .limit(1);
 
+  const aiInput = buildBatchedInboundMessage(batch);
+
   if (!agent) {
-    await markPending(tenantId, conversationId, "sem_agente_ativo");
+    await markPending(tenantId, conversationId, "sem_agente_ativo", {
+      question: aiInput,
+      messageId: batch[batch.length - 1]?.id,
+    });
     return;
   }
-
-  const aiInput = buildBatchedInboundMessage(batch);
   const multiMessage = batch.length > 1;
 
   const activePlaybooks = await loadActivePlaybooks(agent.id);
@@ -446,6 +451,19 @@ async function handleInboundBatch(
       reason: "ia",
       confidence: result.confidence,
     });
+    // Escala para um humano da equipa (WhatsApp prioritário).
+    const job: EscalationJob = {
+      tenantId,
+      conversationId: conversation.id,
+      reason: "ia",
+      question: aiInput,
+      messageId: batch[batch.length - 1]?.id,
+    };
+    await enqueue(QUEUE_NAMES.escalationNotify, job, {
+      jobId: `escalation-${conversation.id}-ia-${batch[batch.length - 1]?.id ?? "na"}`,
+    }).catch((err) => {
+      console.warn("[inbound] Falha ao enfileirar escalação:", (err as Error).message);
+    });
   }
 
   if (autoSend) {
@@ -461,6 +479,7 @@ async function markPending(
   tenantId: string,
   conversationId: string,
   reason: string,
+  extra?: { question?: string; messageId?: string },
 ) {
   const [updated] = await db
     .update(conversations)
@@ -477,6 +496,20 @@ async function markPending(
       conversation: updated,
     });
   }
+
+  // Notifica um utilizador da equipa (WhatsApp prioritário) para apoiar.
+  const job: EscalationJob = {
+    tenantId,
+    conversationId,
+    reason,
+    question: extra?.question,
+    messageId: extra?.messageId,
+  };
+  await enqueue(QUEUE_NAMES.escalationNotify, job, {
+    jobId: `escalation-${conversationId}-${reason}-${extra?.messageId ?? "na"}`,
+  }).catch((err) => {
+    console.warn("[inbound] Falha ao enfileirar escalação:", (err as Error).message);
+  });
 }
 
 async function loadHistory(
@@ -499,6 +532,7 @@ async function loadHistory(
           : undefined,
         ne(messages.status, "draft"),
         ne(messages.status, "failed"),
+        ne(messages.status, "cancelled"),
       ),
     )
     .orderBy(desc(messages.createdAt))

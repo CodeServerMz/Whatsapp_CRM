@@ -5,7 +5,7 @@ import {
   messages,
   whatsappSessions,
 } from "@codezap/database";
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { waha } from "../lib/waha.js";
 import { publishEvent } from "../lib/realtime.js";
 
@@ -92,12 +92,12 @@ export async function processOutbound(
 
   try {
     if (message.author === "bot") {
-      await waha
-        .sendSeen(session.wahaSessionName, contact.wahaChatId)
-        .catch(() => undefined);
-      await waha
-        .startTyping(session.wahaSessionName, contact.wahaChatId)
-        .catch(() => undefined);
+      await humanizeBeforeSend({
+        sessionName: session.wahaSessionName,
+        chatId: contact.wahaChatId,
+        conversationId: conversation.id,
+        text: message.body,
+      });
     }
 
     const response = await waha.sendText({
@@ -106,9 +106,11 @@ export async function processOutbound(
       text: message.body,
     });
 
-    await waha
-      .stopTyping(session.wahaSessionName, contact.wahaChatId)
-      .catch(() => undefined);
+    if (message.author === "bot") {
+      await waha
+        .stopTyping(session.wahaSessionName, contact.wahaChatId)
+        .catch(() => undefined);
+    }
 
     // Só promove queued -> sent. Se um ack da WAHA já tiver chegado primeiro
     // (sent/delivered/read) não regredimos o estado.
@@ -141,6 +143,11 @@ export async function processOutbound(
       conversation: updatedConversation,
     });
   } catch (error) {
+    if (message.author === "bot") {
+      await waha
+        .stopTyping(session.wahaSessionName, contact.wahaChatId)
+        .catch(() => undefined);
+    }
     const errorMessage = (error as Error).message;
     console.error("[outbound] Falha ao enviar mensagem:", errorMessage);
 
@@ -154,6 +161,66 @@ export async function processOutbound(
 
     await fail(message.id, message.aiMetadata, errorMessage);
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function typingDelayMs(text: string): number {
+  // Simula tempo de escrita humano: ~35ms por caractere, com limites.
+  const base = 900;
+  const perChar = Math.min(text.length, 280) * 35;
+  const jitter = Math.floor(Math.random() * 500);
+  const total = base + perChar + jitter;
+  return Math.min(Math.max(total, 1200), 7000);
+}
+
+/**
+ * Humaniza respostas automáticas da IA: marca a última mensagem do cliente
+ * como lida, faz uma pequena pausa, mostra "a escrever..." e só depois envia.
+ */
+async function humanizeBeforeSend(input: {
+  sessionName: string;
+  chatId: string;
+  conversationId: string;
+  text: string;
+}): Promise<void> {
+  // 1) Marcar como lida a última mensagem inbound (tick azul no WhatsApp).
+  const [lastInbound] = await db
+    .select({ wahaMessageId: messages.wahaMessageId })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, input.conversationId),
+        eq(messages.direction, "inbound"),
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(1);
+
+  const messageIds = lastInbound?.wahaMessageId
+    ? [lastInbound.wahaMessageId]
+    : undefined;
+
+  await waha
+    .sendSeen(input.sessionName, input.chatId, messageIds)
+    .catch((error) => {
+      console.warn("[outbound] Falha ao marcar como lido:", (error as Error).message);
+    });
+
+  // Pequena pausa natural antes de começar a "escrever".
+  await sleep(700 + Math.floor(Math.random() * 600));
+
+  // 2) Mostrar indicador de escrita.
+  await waha
+    .startTyping(input.sessionName, input.chatId)
+    .catch((error) => {
+      console.warn("[outbound] Falha ao iniciar typing:", (error as Error).message);
+    });
+
+  // 3) Aguardar tempo proporcional ao tamanho da resposta.
+  await sleep(typingDelayMs(input.text));
 }
 
 function outboundLeaseSeconds(): number {

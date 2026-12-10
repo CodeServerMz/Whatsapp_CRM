@@ -33,6 +33,9 @@ export const MESSAGE_STATUSES = [
   "delivered",
   "read",
   "failed",
+  // Rascunho descartado/rejeitado por um humano. Fica registado no histórico
+  // mas deixa de aparecer na fila de aprovação.
+  "cancelled",
 ] as const;
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 
@@ -53,6 +56,16 @@ export type FeedbackRating = (typeof FEEDBACK_RATINGS)[number];
 
 export const PLAYBOOK_STATUSES = ["active", "paused", "draft"] as const;
 export type PlaybookStatus = (typeof PLAYBOOK_STATUSES)[number];
+
+export const ESCALATION_STATUSES = [
+  "pending",
+  "notified",
+  "answered",
+  "failed",
+  "skipped",
+  "cancelled",
+] as const;
+export type EscalationStatus = (typeof ESCALATION_STATUSES)[number];
 
 export const SESSION_STATUSES = [
   "STOPPED",

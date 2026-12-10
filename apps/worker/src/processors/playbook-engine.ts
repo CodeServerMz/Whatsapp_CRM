@@ -8,6 +8,7 @@ import {
 } from "@codezap/database";
 import { and, desc, eq } from "drizzle-orm";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
+import type { EscalationJob } from "./escalation.js";
 import { publishEvent } from "../lib/realtime.js";
 
 type Playbook = typeof playbooks.$inferSelect;
@@ -289,6 +290,16 @@ async function markHandoff(context: PlaybookTurnContext, playbook: Playbook) {
       conversation: updated,
     });
   }
+
+  const job: EscalationJob = {
+    tenantId: context.tenantId,
+    conversationId: context.conversationId,
+    reason: "playbook",
+    question: context.messageBody,
+  };
+  await enqueue(QUEUE_NAMES.escalationNotify, job, {
+    jobId: `escalation-${context.conversationId}-playbook-${Date.now()}`,
+  }).catch(() => undefined);
 }
 
 async function persistRun(

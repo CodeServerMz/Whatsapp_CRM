@@ -19,6 +19,7 @@ export default async function userRoutes(app: FastifyInstance) {
         id: users.id,
         name: users.name,
         email: users.email,
+        phone: users.phone,
         role: users.role,
         status: users.status,
         lastLoginAt: users.lastLoginAt,
@@ -54,6 +55,7 @@ export default async function userRoutes(app: FastifyInstance) {
           tenantId,
           name: input.name,
           email: input.email,
+          phone: input.phone?.trim() || null,
           passwordHash,
           role: input.role,
         })
@@ -61,6 +63,7 @@ export default async function userRoutes(app: FastifyInstance) {
           id: users.id,
           name: users.name,
           email: users.email,
+          phone: users.phone,
           role: users.role,
           status: users.status,
           createdAt: users.createdAt,
@@ -120,10 +123,12 @@ export default async function userRoutes(app: FastifyInstance) {
         role?: string;
         status?: string;
         passwordHash?: string;
+        phone?: string | null;
       } = { updatedAt: new Date() };
       if (input.name !== undefined) values.name = input.name;
       if (input.role !== undefined) values.role = input.role;
       if (input.status !== undefined) values.status = input.status;
+      if (input.phone !== undefined) values.phone = input.phone?.trim() || null;
       if (input.password !== undefined) {
         values.passwordHash = await hashPassword(input.password);
       }
@@ -136,6 +141,7 @@ export default async function userRoutes(app: FastifyInstance) {
           id: users.id,
           name: users.name,
           email: users.email,
+          phone: users.phone,
           role: users.role,
           status: users.status,
         });
@@ -169,6 +175,15 @@ export default async function userRoutes(app: FastifyInstance) {
         .limit(1);
       if (!tenant) throw notFound("Empresa");
 
+      if (input.escalationUserId) {
+        const [target] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.id, input.escalationUserId), eq(users.tenantId, tenantId)))
+          .limit(1);
+        if (!target) throw new AppError("Utilizador de escalação inválido", 400);
+      }
+
       const settings = {
         ...(tenant.settings ?? {}),
         ...(input.aiModel ? { aiModel: input.aiModel } : {}),
@@ -178,6 +193,21 @@ export default async function userRoutes(app: FastifyInstance) {
         ...(input.defaultMode ? { defaultMode: input.defaultMode } : {}),
         ...(input.autoReply !== undefined ? { autoReply: input.autoReply } : {}),
         ...(input.timezone ? { timezone: input.timezone } : {}),
+        ...(input.escalationEnabled !== undefined
+          ? { escalationEnabled: input.escalationEnabled }
+          : {}),
+        ...(input.escalationUserId !== undefined
+          ? { escalationUserId: input.escalationUserId }
+          : {}),
+        ...(input.escalationWhatsapp !== undefined
+          ? { escalationWhatsapp: input.escalationWhatsapp }
+          : {}),
+        ...(input.escalationEmail !== undefined
+          ? { escalationEmail: input.escalationEmail }
+          : {}),
+        ...(input.escalationCooldownMinutes !== undefined
+          ? { escalationCooldownMinutes: input.escalationCooldownMinutes }
+          : {}),
       };
 
       const [updated] = await db

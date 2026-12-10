@@ -6,6 +6,7 @@ import {
   Check,
   CircleAlert,
   Hand,
+  LifeBuoy,
   Pencil,
   Search,
   Send,
@@ -23,6 +24,7 @@ import type {
   ConversationListItem,
   Message,
   Paginated,
+  QueueItem,
 } from "../lib/types";
 import {
   Badge,
@@ -53,6 +55,7 @@ const filters = [
   { key: "", label: "Todas" },
   { key: "open", label: "Abertas" },
   { key: "pending", label: "Humano" },
+  { key: "drafts", label: "Sugestões" },
   { key: "closed", label: "Fechadas" },
 ];
 
@@ -61,13 +64,20 @@ export default function Inbox() {
   const selectedId = searchParams.get("c");
 
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [filter, setFilter] = useState("");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [loadingList, setLoadingList] = useState(true);
+  const [loadingQueue, setLoadingQueue] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [escalating, setEscalating] = useState(false);
+  const [escalationBusy, setEscalationBusy] = useState<
+    "resend" | "cancel" | null
+  >(null);
   const [error, setError] = useState("");
   const [composer, setComposer] = useState("");
   const [sending, setSending] = useState(false);
@@ -87,6 +97,10 @@ export default function Inbox() {
   }, [query]);
 
   const loadConversations = useCallback(async () => {
+    if (filter === "drafts") {
+      setLoadingList(false);
+      return [];
+    }
     try {
       const params = new URLSearchParams({ limit: "100" });
       if (filter) params.set("status", filter);
@@ -104,6 +118,17 @@ export default function Inbox() {
       setLoadingList(false);
     }
   }, [filter, debouncedQuery]);
+
+  const loadQueue = useCallback(async () => {
+    try {
+      const items = await api.get<QueueItem[]>("/messages/queue");
+      setQueue(items);
+    } catch {
+      // A fila é complementar; uma falha não deve bloquear a inbox.
+    } finally {
+      setLoadingQueue(false);
+    }
+  }, []);
 
   const loadConversation = useCallback(async (id: string) => {
     setLoadingMessages(true);
@@ -133,6 +158,10 @@ export default function Inbox() {
   }, [loadConversations]);
 
   useEffect(() => {
+    void loadQueue();
+  }, [loadQueue]);
+
+  useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       setMessages([]);
@@ -142,10 +171,10 @@ export default function Inbox() {
   }, [selectedId, loadConversation]);
 
   useEffect(() => {
-    if (!selectedId && conversations.length > 0) {
+    if (!selectedId && filter !== "drafts" && conversations.length > 0) {
       setSearchParams({ c: conversations[0].id }, { replace: true });
     }
-  }, [conversations, selectedId, setSearchParams]);
+  }, [conversations, filter, selectedId, setSearchParams]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -167,6 +196,7 @@ export default function Inbox() {
           void api.post(`/conversations/${selectedId}/read`).catch(() => undefined);
         }
         void loadConversations();
+        void loadQueue();
       },
       "message.updated": (data: { message: Message }) => {
         if (data?.message?.conversationId === selectedId) {
@@ -177,6 +207,7 @@ export default function Inbox() {
           );
         }
         void loadConversations();
+        void loadQueue();
       },
       "conversation.updated": (data: { conversation: any }) => {
         if (data?.conversation?.id === selectedId) {
@@ -190,6 +221,15 @@ export default function Inbox() {
       },
       "handoff.required": () => {
         void loadConversations();
+        void loadQueue();
+      },
+      "escalation.updated": (data: { escalation?: { conversationId?: string } }) => {
+        if (
+          data?.escalation?.conversationId &&
+          data.escalation.conversationId === selectedId
+        ) {
+          void loadConversation(selectedId);
+        }
       },
     },
     true,
@@ -209,11 +249,19 @@ export default function Inbox() {
         current
           ? {
               ...current,
-              conversation: { ...current.conversation, aiEnabled: false },
+              conversation: {
+                ...current.conversation,
+                aiEnabled: false,
+                status:
+                  current.conversation.status === "pending"
+                    ? "open"
+                    : current.conversation.status,
+              },
             }
           : current,
       );
       void loadConversations();
+      void loadQueue();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -227,6 +275,7 @@ export default function Inbox() {
       setMessages((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
+      void loadQueue();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -238,6 +287,7 @@ export default function Inbox() {
       setMessages((current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
+      void loadQueue();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -340,6 +390,76 @@ export default function Inbox() {
     }
   };
 
+  const escalate = async () => {
+    if (!detail) return;
+    setEscalating(true);
+    setError("");
+    try {
+      const data = await api.post<{ escalation: any }>(
+        `/conversations/${detail.conversation.id}/escalate`,
+        {},
+      );
+      setDetail((current) =>
+        current
+          ? {
+              ...current,
+              conversation: { ...current.conversation, status: "pending" },
+              escalation: data.escalation ?? current.escalation,
+            }
+          : current,
+      );
+      void loadConversations();
+      void loadQueue();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setEscalating(false);
+    }
+  };
+
+  const escalationAction = async (action: "resend" | "cancel") => {
+    if (!detail?.escalation) return;
+    setEscalationBusy(action);
+    setError("");
+    try {
+      await api.post(`/escalations/${detail.escalation.id}/${action}`);
+      await loadConversation(detail.conversation.id);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setEscalationBusy(null);
+    }
+  };
+
+  const suggest = async () => {
+    if (!detail) return;
+    setSuggesting(true);
+    try {
+      const draft = await api.post<Message>(
+        `/conversations/${detail.conversation.id}/suggest`,
+      );
+      setMessages((current) =>
+        current.some((item) => item.id === draft.id)
+          ? current
+          : [...current, draft],
+      );
+      setDetail((current) =>
+        current
+          ? {
+              ...current,
+              conversation: { ...current.conversation, status: "pending" },
+            }
+          : current,
+      );
+      void loadQueue();
+      void loadConversations();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
   const grouped = useMemo(() => {
     const groups: { date: string; items: Message[] }[] = [];
     for (const message of messages) {
@@ -358,6 +478,8 @@ export default function Inbox() {
         phone: detail.contact.phone,
       })
     : "";
+
+  const hasDraft = messages.some((message) => message.status === "draft");
 
   return (
     <div className="flex h-full min-h-0">
@@ -389,14 +511,67 @@ export default function Inbox() {
                     : "bg-slate-100 text-slate-600 hover:bg-slate-200",
                 )}
               >
-                {item.label}
+                {item.key === "drafts" && queue.length > 0
+                  ? `${item.label} (${queue.length})`
+                  : item.label}
               </button>
             ))}
           </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {loadingList ? (
+          {filter === "drafts" ? (
+            loadingQueue ? (
+              <Loading />
+            ) : queue.length === 0 ? (
+              <EmptyState
+                icon={<Sparkles className="h-8 w-8" />}
+                title="Sem sugestões"
+                description="Quando a IA gerar um rascunho ou uma mensagem falhar ao enviar, aparece aqui."
+              />
+            ) : (
+              queue.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => selectConversation(item.conversationId)}
+                  className={cn(
+                    "w-full border-b border-slate-100 px-3 py-3 text-left transition hover:bg-slate-50",
+                    selectedId === item.conversationId && "bg-brand-50/60",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="truncate text-sm font-medium text-slate-800">
+                      {contactName({
+                        contactName: item.contactName,
+                        contactPushName: item.contactPushName,
+                        contactPhone: item.contactPhone,
+                      })}
+                    </p>
+                    <span className="shrink-0 text-[11px] text-slate-400">
+                      {relativeTime(item.createdAt)}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs text-slate-600">
+                    {item.body}
+                  </p>
+                  <div className="mt-1 flex items-center gap-2">
+                    {item.status === "draft" ? (
+                      <Badge tone="yellow">
+                        <CircleAlert className="h-3 w-3" /> Rascunho IA
+                      </Badge>
+                    ) : (
+                      <Badge tone="red">
+                        <CircleAlert className="h-3 w-3" /> Falhou ao enviar
+                      </Badge>
+                    )}
+                    <span className="text-[11px] text-slate-400">
+                      Abrir para resolver
+                    </span>
+                  </div>
+                </button>
+              ))
+            )
+          ) : loadingList ? (
             <Loading />
           ) : conversations.length === 0 ? (
             <EmptyState
@@ -523,12 +698,103 @@ export default function Inbox() {
                     <Sparkles className="h-4 w-4" /> Retomar IA
                   </Button>
                 )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void escalate()}
+                  disabled={escalating}
+                  title="Pedir apoio à equipa por WhatsApp/email"
+                >
+                  {escalating ? (
+                    <Spinner className="h-4 w-4" />
+                  ) : (
+                    <LifeBuoy className="h-4 w-4" />
+                  )}
+                  Escalar
+                </Button>
               </div>
             </div>
 
             {error && (
               <div className="px-4 pt-3">
                 <ErrorMessage>{error}</ErrorMessage>
+              </div>
+            )}
+
+            {detail.conversation.status === "pending" && (
+              <div className="mx-4 mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm">
+                <div className="flex items-start gap-2">
+                  <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-amber-800">
+                      Aguarda resposta humana
+                    </p>
+                    <p className="text-xs text-amber-700">
+                      {hasDraft
+                        ? "Há uma sugestão da IA por aprovar nesta conversa."
+                        : "Não há sugestão pendente. Podes pedir uma nova sugestão à IA ou responder manualmente."}
+                    </p>
+                    {detail.escalation && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-amber-700/90">
+                        <span>{escalationStatusLabel(detail.escalation)}</span>
+                        {(detail.escalation.status === "pending" ||
+                          detail.escalation.status === "notified") && (
+                          <>
+                            <button
+                              type="button"
+                              className="font-medium underline-offset-2 hover:underline disabled:opacity-60"
+                              disabled={escalationBusy !== null}
+                              onClick={() => void escalationAction("resend")}
+                            >
+                              {escalationBusy === "resend"
+                                ? "A reenviar..."
+                                : "Reenviar"}
+                            </button>
+                            <button
+                              type="button"
+                              className="font-medium underline-offset-2 hover:underline disabled:opacity-60"
+                              disabled={escalationBusy !== null}
+                              onClick={() => void escalationAction("cancel")}
+                            >
+                              {escalationBusy === "cancel"
+                                ? "A cancelar..."
+                                : "Cancelar"}
+                            </button>
+                          </>
+                        )}
+                        {(detail.escalation.status === "failed" ||
+                          detail.escalation.status === "skipped") && (
+                          <button
+                            type="button"
+                            className="font-medium underline-offset-2 hover:underline disabled:opacity-60"
+                            disabled={escalationBusy !== null}
+                            onClick={() => void escalationAction("resend")}
+                          >
+                            {escalationBusy === "resend"
+                              ? "A tentar..."
+                              : "Tentar novamente"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {!hasDraft && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void suggest()}
+                      disabled={suggesting}
+                      title="Gerar uma nova sugestão da IA"
+                    >
+                      {suggesting ? (
+                        <Spinner className="h-3.5 w-3.5" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      Gerar sugestão
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -804,7 +1070,26 @@ function MessageBubble({
           </div>
         )}
 
-        {message.author === "bot" && !isDraft && (
+        {isOutbound && message.status === "failed" && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-red-200 pt-2">
+            <Badge tone="red">
+              <CircleAlert className="h-3 w-3" /> Falhou ao enviar
+            </Badge>
+            <Button size="sm" variant="success" onClick={onApprove}>
+              <Send className="h-3.5 w-3.5" /> Reenviar
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onReject}>
+              <X className="h-3.5 w-3.5" /> Descartar
+            </Button>
+            {typeof ai.sendError === "string" && (
+              <span className="w-full text-[10px] text-red-500">
+                {ai.sendError}
+              </span>
+            )}
+          </div>
+        )}
+
+        {message.author === "bot" && !isDraft && message.status !== "failed" && (
           <div
             className={cn(
               "mt-2 flex items-center gap-1",
@@ -844,4 +1129,27 @@ function MessageBubble({
 
 function MessagesPlaceholder() {
   return <UserRound className="h-10 w-10" />;
+}
+
+function escalationStatusLabel(
+  escalation: NonNullable<ConversationDetail["escalation"]>,
+): string {
+  const who = escalation.assignedName ? ` (${escalation.assignedName})` : "";
+  const channel = escalation.channel === "email" ? "email" : "WhatsApp";
+  switch (escalation.status) {
+    case "notified":
+      return `Equipa notificada por ${channel}${who}.`;
+    case "answered":
+      return "Resposta da equipa registada e guardada como conhecimento.";
+    case "failed":
+      return `Não foi possível notificar a equipa${
+        escalation.error ? `: ${escalation.error}` : "."
+      }`;
+    case "skipped":
+      return `Escalação não enviada${
+        escalation.error ? `: ${escalation.error}` : " (sem canal disponível)."
+      }`;
+    default:
+      return "Pedido de apoio à equipa em processamento.";
+  }
 }

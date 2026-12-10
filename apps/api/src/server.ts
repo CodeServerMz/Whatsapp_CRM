@@ -21,6 +21,7 @@ import playbookRoutes from "./routes/playbooks.js";
 import wahaRoutes from "./routes/waha.js";
 import webhookRoutes from "./routes/webhooks.js";
 import analyticsRoutes from "./routes/analytics.js";
+import escalationRoutes from "./routes/escalations.js";
 import eventRoutes from "./routes/events.js";
 import healthRoutes from "./routes/health.js";
 import { recordAudit } from "./lib/audit.js";
@@ -161,6 +162,7 @@ export async function buildServer() {
   await app.register(wahaRoutes, { prefix: "/waha" });
   await app.register(webhookRoutes, { prefix: "/webhooks" });
   await app.register(analyticsRoutes, { prefix: "/analytics" });
+  await app.register(escalationRoutes, { prefix: "/escalations" });
   await app.register(eventRoutes, { prefix: "/events" });
 
   return app;

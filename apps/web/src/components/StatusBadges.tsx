@@ -19,6 +19,7 @@ export function MessageStatus({ status }: { status: string }) {
     delivered: { tone: "blue", label: "Entregue" },
     read: { tone: "green", label: "Lida" },
     failed: { tone: "red", label: "Falhou" },
+    cancelled: { tone: "slate", label: "Descartada" },
   };
   const item = map[status] ?? { tone: "slate", label: status };
   return <Badge tone={item.tone}>{item.label}</Badge>;

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createUserSchema,
+  escalateConversationSchema,
   messageUpdateSchema,
   updateUserSchema,
   wahaSessionCreateSchema,
@@ -29,6 +30,17 @@ test("updateUserSchema rejeita passwords demasiado curtas", () => {
 test("messageUpdateSchema limita o tamanho do corpo", () => {
   assert.equal(messageUpdateSchema.parse({ body: "olá" }).body, "olá");
   assert.throws(() => messageUpdateSchema.parse({ body: "x".repeat(4097) }));
+});
+
+test("escalateConversationSchema aceita pergunta opcional e limita o tamanho", () => {
+  assert.deepEqual(escalateConversationSchema.parse({}), {});
+  assert.equal(
+    escalateConversationSchema.parse({ question: "  Ajuda?  " }).question,
+    "Ajuda?",
+  );
+  assert.throws(() =>
+    escalateConversationSchema.parse({ question: "x".repeat(2001) }),
+  );
 });
 
 test("wahaSessionCreateSchema ativa a importação de histórico por omissão", () => {

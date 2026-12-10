@@ -29,11 +29,20 @@ export const registerTenantSchema = z.object({
   password: z.string().min(6).max(128),
 });
 
+const phoneSchema = z
+  .string()
+  .trim()
+  .max(30)
+  .regex(/^[+\d\s()-]*$/, "Número inválido")
+  .optional()
+  .nullable();
+
 export const createUserSchema = z.object({
   name: z.string().min(2).max(120),
   email: z.string().email(),
   password: z.string().min(6).max(128),
   role: z.enum(USER_ROLES).default("agent"),
+  phone: phoneSchema,
 });
 
 export const updateUserSchema = z.object({
@@ -41,6 +50,7 @@ export const updateUserSchema = z.object({
   role: z.enum(USER_ROLES).optional(),
   status: z.enum(USER_STATUSES).optional(),
   password: z.string().min(6).max(128).optional(),
+  phone: phoneSchema,
 });
 
 export const contactCreateSchema = z.object({
@@ -64,6 +74,10 @@ export const conversationUpdateSchema = z.object({
 export const sendMessageSchema = z.object({
   body: z.string().min(1).max(4096),
   replyToId: id.optional().nullable(),
+});
+
+export const escalateConversationSchema = z.object({
+  question: z.string().trim().max(2000).optional().nullable(),
 });
 
 export const messageUpdateSchema = z.object({
@@ -233,6 +247,12 @@ export const tenantSettingsSchema = z.object({
   autoReply: z.boolean().optional(),
   defaultMode: z.enum(AGENT_MODES).optional(),
   timezone: z.string().optional(),
+  // Escalação: quando a IA não souber responder, notifica um utilizador da equipa.
+  escalationEnabled: z.boolean().optional(),
+  escalationUserId: id.nullable().optional(),
+  escalationWhatsapp: z.boolean().optional(),
+  escalationEmail: z.boolean().optional(),
+  escalationCooldownMinutes: z.number().int().min(1).max(1440).optional(),
 });
 
 export type LoginInput = z.infer<typeof loginSchema>;

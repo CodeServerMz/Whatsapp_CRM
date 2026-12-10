@@ -4,6 +4,7 @@ import {
   Copy,
   History,
   LogOut,
+  Pencil,
   Phone,
   Plus,
   QrCode,
@@ -75,8 +76,17 @@ export default function Settings() {
     email: "",
     password: "",
     role: "agent",
+    phone: "",
   });
   const [savingUser, setSavingUser] = useState(false);
+  const [editingUser, setEditingUser] = useState<TenantUser | null>(null);
+  const [editUserForm, setEditUserForm] = useState({
+    name: "",
+    phone: "",
+    role: "agent",
+    password: "",
+  });
+  const [savingEditUser, setSavingEditUser] = useState(false);
 
   const [companyForm, setCompanyForm] = useState({
     name: "",
@@ -85,6 +95,11 @@ export default function Settings() {
     aiEmbeddingModel: "",
     autoReply: true,
     timezone: "Africa/Maputo",
+    escalationEnabled: false,
+    escalationUserId: "",
+    escalationWhatsapp: true,
+    escalationEmail: false,
+    escalationCooldownMinutes: 30,
   });
   const [savingCompany, setSavingCompany] = useState(false);
 
@@ -117,6 +132,12 @@ export default function Settings() {
         aiEmbeddingModel: data.settings?.aiEmbeddingModel ?? "",
         autoReply: data.settings?.autoReply ?? true,
         timezone: data.settings?.timezone ?? "Africa/Maputo",
+        escalationEnabled: data.settings?.escalationEnabled ?? false,
+        escalationUserId: data.settings?.escalationUserId ?? "",
+        escalationWhatsapp: data.settings?.escalationWhatsapp ?? true,
+        escalationEmail: data.settings?.escalationEmail ?? false,
+        escalationCooldownMinutes:
+          data.settings?.escalationCooldownMinutes ?? 30,
       });
     } catch (err) {
       setError((err as Error).message);
@@ -283,9 +304,18 @@ export default function Settings() {
   const createUser = async () => {
     setSavingUser(true);
     try {
-      await api.post("/users", userForm);
+      await api.post("/users", {
+        ...userForm,
+        phone: userForm.phone.trim() || undefined,
+      });
       setUserModal(false);
-      setUserForm({ name: "", email: "", password: "", role: "agent" });
+      setUserForm({
+        name: "",
+        email: "",
+        password: "",
+        role: "agent",
+        phone: "",
+      });
       await loadUsers();
     } catch (err) {
       setError((err as Error).message);
@@ -294,8 +324,39 @@ export default function Settings() {
     }
   };
 
-  const toggleUserStatus = async (item: TenantUser) => {
+  const openEditUser = (item: TenantUser) => {
+    setEditingUser(item);
+    setEditUserForm({
+      name: item.name,
+      phone: item.phone ?? "",
+      role: item.role,
+      password: "",
+    });
+  };
+
+  const saveEditUser = async () => {
+    if (!editingUser) return;
+    setSavingEditUser(true);
     try {
+      await api.patch(`/users/${editingUser.id}`, {
+        name: editUserForm.name.trim(),
+        phone: editUserForm.phone.trim() || null,
+        role: editUserForm.role,
+        ...(editUserForm.password
+          ? { password: editUserForm.password }
+          : {}),
+      });
+      setEditingUser(null);
+      setNotice("Utilizador atualizado.");
+      await loadUsers();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingEditUser(false);
+    }
+  };
+
+  const toggleUserStatus = async (item: TenantUser) => {    try {
       const updated = await api.patch<TenantUser>(`/users/${item.id}`, {
         status: item.status === "active" ? "inactive" : "active",
       });
@@ -317,6 +378,11 @@ export default function Settings() {
         aiEmbeddingModel: companyForm.aiEmbeddingModel || undefined,
         autoReply: companyForm.autoReply,
         timezone: companyForm.timezone,
+        escalationEnabled: companyForm.escalationEnabled,
+        escalationUserId: companyForm.escalationUserId || null,
+        escalationWhatsapp: companyForm.escalationWhatsapp,
+        escalationEmail: companyForm.escalationEmail,
+        escalationCooldownMinutes: companyForm.escalationCooldownMinutes,
       });
       setNotice("Definições da empresa guardadas.");
       await loadTenant();
@@ -505,6 +571,9 @@ export default function Settings() {
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-slate-800">{item.name}</p>
                   <p className="text-xs text-slate-500">{item.email}</p>
+                  {item.phone && (
+                    <p className="text-[11px] text-slate-400">{item.phone}</p>
+                  )}
                 </div>
                 <Badge tone={item.role === "owner" ? "purple" : item.role === "admin" ? "blue" : "slate"}>
                   {item.role}
@@ -514,6 +583,15 @@ export default function Settings() {
                     {item.status === "active" ? "Ativo" : "Inativo"}
                   </Badge>
                 </button>
+                {(user?.role === "owner" || user?.role === "admin") && (
+                  <button
+                    onClick={() => openEditUser(item)}
+                    className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                    title="Editar utilizador"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                )}
                 <span className="text-[11px] text-slate-400">
                   {formatDateTime(item.lastLoginAt)}
                 </span>
@@ -603,6 +681,117 @@ export default function Settings() {
               />
               Permitir respostas automáticas da IA (global)
             </label>
+
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <div>
+                <p className="text-sm font-semibold text-slate-800">
+                  Escalação para a equipa
+                </p>
+                <p className="text-xs text-slate-500">
+                  Quando a IA não conseguir responder com confiança, notifica um
+                  colega por WhatsApp (e/ou email) com a pergunta e o contexto.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-sm text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={companyForm.escalationEnabled}
+                  onChange={(event) =>
+                    setCompanyForm((current) => ({
+                      ...current,
+                      escalationEnabled: event.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+                Ativar escalação automática
+              </label>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Pessoa da equipa">
+                  <Select
+                    value={companyForm.escalationUserId}
+                    disabled={!companyForm.escalationEnabled}
+                    onChange={(event) =>
+                      setCompanyForm((current) => ({
+                        ...current,
+                        escalationUserId: event.target.value,
+                      }))
+                    }
+                  >
+                    <option value="">Selecionar…</option>
+                    {users
+                      .filter((item) => item.status === "active")
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                          {item.phone ? ` — ${item.phone}` : " (sem telefone)"}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+                <Field label="Intervalo mínimo entre avisos (min)">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={companyForm.escalationCooldownMinutes}
+                    disabled={!companyForm.escalationEnabled}
+                    onChange={(event) =>
+                      setCompanyForm((current) => ({
+                        ...current,
+                        escalationCooldownMinutes:
+                          Number(event.target.value) || 30,
+                      }))
+                    }
+                  />
+                </Field>
+              </div>
+              <div className="flex flex-wrap gap-4">
+                <label className="flex items-center gap-2 text-sm text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={companyForm.escalationWhatsapp}
+                    disabled={!companyForm.escalationEnabled}
+                    onChange={(event) =>
+                      setCompanyForm((current) => ({
+                        ...current,
+                        escalationWhatsapp: event.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  Notificar por WhatsApp
+                </label>
+                <label className="flex items-center gap-2 text-sm text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={companyForm.escalationEmail}
+                    disabled={!companyForm.escalationEnabled}
+                    onChange={(event) =>
+                      setCompanyForm((current) => ({
+                        ...current,
+                        escalationEmail: event.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  Notificar por email
+                </label>
+              </div>
+              {companyForm.escalationEmail && (
+                <p className="text-[11px] text-slate-500">
+                  O envio de email requer SMTP configurado no servidor
+                  (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`).
+                </p>
+              )}
+              {companyForm.escalationEnabled &&
+                !companyForm.escalationUserId && (
+                  <p className="text-xs text-amber-600">
+                    Escolhe uma pessoa da equipa para receber as escalações.
+                  </p>
+                )}
+            </div>
+
             <div className="flex justify-end">
               <Button onClick={() => void saveCompany()} disabled={savingCompany}>
                 {savingCompany && (
@@ -924,6 +1113,15 @@ export default function Settings() {
               }
             />
           </Field>
+          <Field label="WhatsApp / Telefone">
+            <Input
+              value={userForm.phone}
+              onChange={(event) =>
+                setUserForm((current) => ({ ...current, phone: event.target.value }))
+              }
+              placeholder="Ex.: +258 84 000 0000"
+            />
+          </Field>
           <Field label="Password">
             <Input
               type="password"
@@ -948,6 +1146,84 @@ export default function Settings() {
               <option value="owner">Owner</option>
             </Select>
           </Field>
+        </div>
+      </Modal>
+
+      <Modal
+        open={!!editingUser}
+        onClose={() => setEditingUser(null)}
+        title="Editar utilizador"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setEditingUser(null)}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={() => void saveEditUser()}
+              disabled={savingEditUser || !editUserForm.name.trim()}
+            >
+              {savingEditUser && (
+                <Spinner className="h-4 w-4 border-white/40 border-t-white" />
+              )}
+              Guardar
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Field label="Nome">
+            <Input
+              value={editUserForm.name}
+              onChange={(event) =>
+                setEditUserForm((current) => ({
+                  ...current,
+                  name: event.target.value,
+                }))
+              }
+            />
+          </Field>
+          <Field label="WhatsApp / Telefone">
+            <Input
+              value={editUserForm.phone}
+              onChange={(event) =>
+                setEditUserForm((current) => ({
+                  ...current,
+                  phone: event.target.value,
+                }))
+              }
+              placeholder="Ex.: +258 84 000 0000"
+            />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Papel">
+              <Select
+                value={editUserForm.role}
+                onChange={(event) =>
+                  setEditUserForm((current) => ({
+                    ...current,
+                    role: event.target.value,
+                  }))
+                }
+              >
+                <option value="agent">Agente</option>
+                <option value="admin">Admin</option>
+                <option value="owner">Owner</option>
+              </Select>
+            </Field>
+            <Field label="Nova password (opcional)">
+              <Input
+                type="password"
+                value={editUserForm.password}
+                onChange={(event) =>
+                  setEditUserForm((current) => ({
+                    ...current,
+                    password: event.target.value,
+                  }))
+                }
+                placeholder="Deixa vazio para manter"
+              />
+            </Field>
+          </div>
         </div>
       </Modal>
     </div>

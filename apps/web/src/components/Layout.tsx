@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   LayoutDashboard,
+  LifeBuoy,
   ListChecks,
   LogOut,
   Menu,
@@ -25,6 +26,7 @@ const navigation = [
   { to: "/knowledge", label: "Conhecimento", icon: BookOpen },
   { to: "/playbooks", label: "Playbooks", icon: ListChecks },
   { to: "/feedback", label: "Aprendizagem", icon: ThumbsUp },
+  { to: "/escalations", label: "Escalações", icon: LifeBuoy },
   { to: "/settings", label: "Definições", icon: Settings },
 ];
 

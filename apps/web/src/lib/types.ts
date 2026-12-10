@@ -63,6 +63,18 @@ export interface ConversationDetail {
   contact: Contact;
   session: WhatsappSession;
   assignedName: string | null;
+  escalation?: {
+    id: string;
+    channel: string;
+    status: string;
+    assignedUserId: string | null;
+    assignedName: string | null;
+    question: string;
+    error: string | null;
+    notifiedAt: string | null;
+    answeredAt: string | null;
+    createdAt: string;
+  } | null;
 }
 
 export interface Message {
@@ -82,6 +94,64 @@ export interface Message {
   createdAt: string;
   sentAt: string | null;
   replyToMessageId: string | null;
+}
+
+/**
+ * Item da fila de aprovação: rascunho da IA ou mensagem que falhou ao enviar.
+ */
+export interface QueueItem {
+  id: string;
+  conversationId: string;
+  body: string;
+  status: "draft" | "failed";
+  aiMetadata: Record<string, any> | null;
+  createdAt: string;
+  conversationStatus: string;
+  contactName: string | null;
+  contactPushName: string | null;
+  contactPhone: string;
+  sessionLabel: string;
+}
+
+/**
+ * Item da lista de escalações: pedido de apoio da equipa com contexto da
+ * conversa, para gerir sem abrir cada conversa.
+ */
+export interface EscalationListItem {
+  id: string;
+  conversationId: string;
+  messageId: string | null;
+  channel: string;
+  status: string;
+  reason: string | null;
+  question: string;
+  context: string;
+  answer: string | null;
+  error: string | null;
+  notifiedAt: string | null;
+  answeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  assignedUserId: string | null;
+  assignedName: string | null;
+  conversationStatus: string;
+  aiEnabled: boolean;
+  contactId: string;
+  contactName: string | null;
+  contactPushName: string | null;
+  contactPhone: string;
+}
+
+export interface EscalationsResponse {
+  items: EscalationListItem[];
+  total: number;
+  counts: {
+    open: number;
+    answered: number;
+    failed: number;
+    cancelled: number;
+    total: number;
+  };
 }
 
 export interface Agent {
@@ -201,6 +271,7 @@ export interface TenantUser {
   id: string;
   name: string;
   email: string;
+  phone: string | null;
   role: string;
   status: string;
   lastLoginAt: string | null;
