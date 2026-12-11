@@ -253,6 +253,12 @@ export const tenantSettingsSchema = z.object({
   escalationWhatsapp: z.boolean().optional(),
   escalationEmail: z.boolean().optional(),
   escalationCooldownMinutes: z.number().int().min(1).max(1440).optional(),
+  // SLA em cascata: lembrete ao responsável e, depois, aviso a um segundo
+  // responsável (ou owner/admin ativo como fallback).
+  escalationSlaEnabled: z.boolean().optional(),
+  escalationSlaMinutes: z.number().int().min(1).max(1440).optional(),
+  escalationSecondAfterMinutes: z.number().int().min(1).max(2880).optional(),
+  escalationSecondUserId: id.nullable().optional(),
 });
 
 export type LoginInput = z.infer<typeof loginSchema>;

@@ -149,7 +149,10 @@ export default async function conversationRoutes(app: FastifyInstance) {
         question: escalationRequests.question,
         error: escalationRequests.error,
         notifiedAt: escalationRequests.notifiedAt,
+        remindedAt: escalationRequests.remindedAt,
+        escalatedAt: escalationRequests.escalatedAt,
         answeredAt: escalationRequests.answeredAt,
+        metadata: escalationRequests.metadata,
         createdAt: escalationRequests.createdAt,
       })
       .from(escalationRequests)

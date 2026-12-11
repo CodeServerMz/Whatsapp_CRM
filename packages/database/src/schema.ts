@@ -492,6 +492,10 @@ export const escalationRequests = pgTable("escalation_requests", {
   // Resposta dada pela equipa (preenchida quando respondem no CRM).
   answer: text("answer"),
   notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  // SLA: quando o lembrete ao responsável foi enviado e quando o pedido foi
+  // escalado para um segundo responsável (ou registado como sem resposta).
+  remindedAt: timestamp("reminded_at", { withTimezone: true }),
+  escalatedAt: timestamp("escalated_at", { withTimezone: true }),
   answeredAt: timestamp("answered_at", { withTimezone: true }),
   error: text("error"),
   metadata: jsonb("metadata").$type<Record<string, unknown>>().default({}),

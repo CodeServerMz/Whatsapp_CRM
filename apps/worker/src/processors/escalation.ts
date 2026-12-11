@@ -11,6 +11,7 @@ import {
   whatsappSessions,
 } from "@codezap/database";
 import { waha } from "../lib/waha.js";
+import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 
 export interface EscalationJob {
   tenantId: string;
@@ -25,21 +26,35 @@ export interface EscalationJob {
   force?: boolean;
 }
 
-type TenantSettings = {
+export type TenantSettings = {
   escalationEnabled?: boolean;
   escalationUserId?: string | null;
   escalationWhatsapp?: boolean;
   escalationEmail?: boolean;
   escalationCooldownMinutes?: number;
+  escalationSlaEnabled?: boolean;
+  escalationSlaMinutes?: number;
+  escalationSecondAfterMinutes?: number;
+  escalationSecondUserId?: string | null;
 };
 
-type EscalationStatus =
+export type EscalationStatus =
   | "pending"
   | "notified"
   | "answered"
   | "failed"
   | "skipped"
   | "cancelled";
+
+export type EscalationChannel = "whatsapp" | "email";
+
+export type EscalationNotificationResult = {
+  status: "notified" | "failed" | "skipped";
+  channel: EscalationChannel;
+  error: string | null;
+  notifiedAt: Date | null;
+  meta: Record<string, unknown>;
+};
 
 export async function processEscalationNotify(job: EscalationJob): Promise<void> {
   const [tenant] = await db
@@ -174,29 +189,172 @@ export async function processEscalationNotify(job: EscalationJob): Promise<void>
     .filter((l) => l !== "")
     .join("\n");
 
-  const wantsWhatsapp = settings.escalationWhatsapp !== false; // default true
-  const wantsEmail = settings.escalationEmail === true;
+  const notification = await sendEscalationNotification({
+    tenantId: job.tenantId,
+    target,
+    settings,
+    text,
+    subject: `Preciso de ajuda: ${contactName}`,
+    link,
+    question,
+    context,
+    contactName,
+    contactPhone: row.contact.phone,
+    meta: { reason: job.reason, link },
+  });
+  const { status, channel, error, notifiedAt } = notification;
+  const meta = notification.meta;
 
-  // WhatsApp é o canal prioritário; o email é tentado como alternativa (ou
-  // como reforço, se ambos estiverem ativos).
-  let status: EscalationStatus = "skipped";
-  let channel: "whatsapp" | "email" = wantsWhatsapp ? "whatsapp" : "email";
+  const previousMeta = { ...(existing?.metadata ?? {}) };
+  // Um novo aviso começa um novo ciclo de SLA; limpa o estado do ciclo anterior.
+  delete previousMeta.slaReminder;
+  delete previousMeta.slaEscalated;
+  delete previousMeta.slaPausedAt;
+  delete previousMeta.slaPausedBy;
+
+  const values = {
+    assignedUserId: target.id,
+    channel,
+    status,
+    reason: job.reason,
+    question: question.slice(0, 2000),
+    context: context.slice(0, 4000),
+    notifiedAt,
+    // Cada notificação inicia um novo ciclo de SLA.
+    remindedAt: null,
+    escalatedAt: null,
+    error,
+    metadata: { ...previousMeta, ...meta },
+    updatedAt: new Date(),
+    ...(job.messageId ? { messageId: job.messageId } : {}),
+  };
+
+  let escalationId = existing?.id ?? null;
+  if (existing) {
+    await db
+      .update(escalationRequests)
+      .set(values)
+      .where(eq(escalationRequests.id, existing.id));
+  } else {
+    const [inserted] = await db
+      .insert(escalationRequests)
+      .values({
+        tenantId: job.tenantId,
+        conversationId: job.conversationId,
+        messageId: job.messageId ?? null,
+        ...values,
+      })
+      .returning({ id: escalationRequests.id });
+    escalationId = inserted?.id ?? null;
+  }
+
+  if (status === "notified" && notifiedAt && escalationId) {
+    await scheduleSlaReminder({
+      tenantId: job.tenantId,
+      escalationId,
+      settings,
+      notifiedAt,
+    }).catch((err) => {
+      console.warn(
+        `[escalation] Falha ao agendar SLA da escalação ${escalationId}:`,
+        (err as Error).message,
+      );
+    });
+  }
+
+  if (status === "notified") {
+    console.log(
+      `[escalation] Notificado ${target.email} (${channel}) sobre conversa ${job.conversationId}`,
+    );
+  } else {
+    console.warn(
+      `[escalation] Não notificado (${status}) conversa ${job.conversationId}: ${error ?? ""}`,
+    );
+  }
+}
+
+async function scheduleSlaReminder(input: {
+  tenantId: string;
+  escalationId: string;
+  settings: TenantSettings;
+  notifiedAt: Date;
+}): Promise<void> {
+  if (!input.settings.escalationSlaEnabled) return;
+
+  const minutes = clampMinutes(input.settings.escalationSlaMinutes, 30, 1440);
+  await enqueue(
+    QUEUE_NAMES.escalationSla,
+    {
+      tenantId: input.tenantId,
+      escalationId: input.escalationId,
+      stage: "reminder",
+      notifiedAt: input.notifiedAt.toISOString(),
+    },
+    {
+      jobId: `escalation-sla-${input.escalationId}-reminder-${input.notifiedAt.getTime()}`,
+      delayMs: minutes * 60_000,
+    },
+  );
+}
+
+export function clampMinutes(
+  value: unknown,
+  fallback: number,
+  max = 1440,
+): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(Math.round(parsed), 1), max);
+}
+
+/**
+ * Envia uma notificação para um utilizador pelos canais ativos do tenant.
+ * WhatsApp tem prioridade; o email é fallback/reforço quando configurado.
+ * Usado tanto no aviso inicial como nos lembretes de SLA.
+ */
+export async function sendEscalationNotification(input: {
+  tenantId: string;
+  target: {
+    id?: string;
+    phone: string | null;
+    email: string | null;
+    name?: string | null;
+  };
+  settings: TenantSettings;
+  text: string;
+  subject: string;
+  link: string;
+  question: string;
+  context: string;
+  contactName: string;
+  contactPhone: string;
+  meta?: Record<string, unknown>;
+}): Promise<EscalationNotificationResult> {
+  const wantsWhatsapp = input.settings.escalationWhatsapp !== false; // default true
+  const wantsEmail = input.settings.escalationEmail === true;
+
+  let status: "notified" | "failed" | "skipped" = "skipped";
+  let channel: EscalationChannel = wantsWhatsapp ? "whatsapp" : "email";
   let error: string | null = null;
   let notifiedAt: Date | null = null;
-  const meta: Record<string, unknown> = { reason: job.reason, link };
+  const meta: Record<string, unknown> = { ...(input.meta ?? {}) };
 
   if (wantsWhatsapp) {
-    const phone = normalizePhone(target.phone);
+    const phone = normalizePhone(input.target.phone);
     if (!phone) {
       error = "Utilizador de escalação sem telefone/WhatsApp configurado";
     } else {
-      const sessionName = await pickSession(job.tenantId);
+      const sessionName = await pickSession(input.tenantId);
       if (!sessionName) {
         error = "Nenhuma sessão WhatsApp WORKING para enviar a escalação";
       } else {
         try {
           const chatId = `${phone}@c.us`;
-          await waha.sendText({ session: sessionName, chatId, text });
+          await waha.sendText({
+            session: sessionName,
+            chatId,
+            text: input.text,
+          });
           status = "notified";
           channel = "whatsapp";
           notifiedAt = new Date();
@@ -210,35 +368,37 @@ export async function processEscalationNotify(job: EscalationJob): Promise<void>
     }
   }
 
-  if (wantsEmail && target.email) {
+  if (wantsEmail && input.target.email) {
     // O email é tentado sempre que ativo: serve de fallback se o WhatsApp
     // falhar e de reforço quando ambos os canais estão ligados.
     const emailResult = await sendEscalationEmail({
-      to: target.email,
-      subject: `Preciso de ajuda: ${contactName}`,
-      text,
-      link,
-      question,
-      context,
-      contactName,
-      contactPhone: row.contact.phone,
+      to: input.target.email,
+      subject: input.subject,
+      text: input.text,
+      link: input.link,
+      question: input.question,
+      context: input.context,
+      contactName: input.contactName,
+      contactPhone: input.contactPhone,
     }).catch((err) => ({ ok: false as const, error: (err as Error).message }));
 
     if (emailResult.ok) {
-      meta.emailTo = target.email;
+      meta.emailTo = input.target.email;
       if (status !== "notified") {
         status = "notified";
         channel = "email";
         notifiedAt = new Date();
       }
     } else {
-      meta.emailTo = target.email;
+      meta.emailTo = input.target.email;
       const emailError = `Email não enviado: ${emailResult.error}`;
       error =
-        status === "notified" ? error : [error, emailError].filter(Boolean).join(" | ");
+        status === "notified"
+          ? error
+          : [error, emailError].filter(Boolean).join(" | ");
     }
   } else if (wantsEmail) {
-    meta.emailTo = target.email ?? null;
+    meta.emailTo = input.target.email ?? null;
     if (status !== "notified") {
       error = [error, "Utilizador de escalação sem email configurado"]
         .filter(Boolean)
@@ -251,43 +411,7 @@ export async function processEscalationNotify(job: EscalationJob): Promise<void>
     error = "Escalação ativa mas sem canais configurados";
   }
 
-  const values = {
-    assignedUserId: target.id,
-    channel,
-    status,
-    reason: job.reason,
-    question: question.slice(0, 2000),
-    context: context.slice(0, 4000),
-    notifiedAt,
-    error,
-    metadata: { ...(existing?.metadata ?? {}), ...meta },
-    updatedAt: new Date(),
-    ...(job.messageId ? { messageId: job.messageId } : {}),
-  };
-
-  if (existing) {
-    await db
-      .update(escalationRequests)
-      .set(values)
-      .where(eq(escalationRequests.id, existing.id));
-  } else {
-    await db.insert(escalationRequests).values({
-      tenantId: job.tenantId,
-      conversationId: job.conversationId,
-      messageId: job.messageId ?? null,
-      ...values,
-    });
-  }
-
-  if (status === "notified") {
-    console.log(
-      `[escalation] Notificado ${target.email} (${channel}) sobre conversa ${job.conversationId}`,
-    );
-  } else {
-    console.warn(
-      `[escalation] Não notificado (${status}) conversa ${job.conversationId}: ${error ?? ""}`,
-    );
-  }
+  return { status, channel, error, notifiedAt, meta };
 }
 
 async function lastInboundBody(conversationId: string): Promise<string> {

@@ -4,6 +4,7 @@ import {
   createUserSchema,
   escalateConversationSchema,
   messageUpdateSchema,
+  tenantSettingsSchema,
   updateUserSchema,
   wahaSessionCreateSchema,
 } from "./schemas.js";
@@ -40,6 +41,25 @@ test("escalateConversationSchema aceita pergunta opcional e limita o tamanho", (
   );
   assert.throws(() =>
     escalateConversationSchema.parse({ question: "x".repeat(2001) }),
+  );
+});
+
+test("tenantSettingsSchema valida o SLA de escalação", () => {
+  const parsed = tenantSettingsSchema.parse({
+    escalationSlaEnabled: true,
+    escalationSlaMinutes: 15,
+    escalationSecondAfterMinutes: 45,
+  });
+  assert.deepEqual(parsed, {
+    escalationSlaEnabled: true,
+    escalationSlaMinutes: 15,
+    escalationSecondAfterMinutes: 45,
+  });
+  assert.throws(() =>
+    tenantSettingsSchema.parse({ escalationSlaMinutes: 0 }),
+  );
+  assert.throws(() =>
+    tenantSettingsSchema.parse({ escalationSecondAfterMinutes: 2881 }),
   );
 });
 

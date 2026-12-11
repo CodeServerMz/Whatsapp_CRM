@@ -72,7 +72,10 @@ export interface ConversationDetail {
     question: string;
     error: string | null;
     notifiedAt: string | null;
+    remindedAt: string | null;
+    escalatedAt: string | null;
     answeredAt: string | null;
+    metadata: Record<string, any>;
     createdAt: string;
   } | null;
 }
@@ -129,9 +132,12 @@ export interface EscalationListItem {
   answer: string | null;
   error: string | null;
   notifiedAt: string | null;
+  remindedAt: string | null;
+  escalatedAt: string | null;
   answeredAt: string | null;
   createdAt: string;
   updatedAt: string;
+  metadata: Record<string, any>;
   assignedUserId: string | null;
   assignedName: string | null;
   conversationStatus: string;

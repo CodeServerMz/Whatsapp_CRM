@@ -77,9 +77,12 @@ export default async function escalationRoutes(app: FastifyInstance) {
           answer: escalationRequests.answer,
           error: escalationRequests.error,
           notifiedAt: escalationRequests.notifiedAt,
+          remindedAt: escalationRequests.remindedAt,
+          escalatedAt: escalationRequests.escalatedAt,
           answeredAt: escalationRequests.answeredAt,
           createdAt: escalationRequests.createdAt,
           updatedAt: escalationRequests.updatedAt,
+          metadata: escalationRequests.metadata,
           assignedUserId: escalationRequests.assignedUserId,
           assignedName: users.name,
           conversationStatus: conversations.status,
@@ -274,6 +277,9 @@ export default async function escalationRoutes(app: FastifyInstance) {
           ...(escalation.metadata ?? {}),
           claimedBy: auth.sub,
           claimedAt: new Date().toISOString(),
+          // Pausa o SLA: o pedido já tem um responsável a tratar do assunto.
+          slaPausedAt: new Date().toISOString(),
+          slaPausedBy: auth.sub,
         },
         updatedAt: new Date(),
       })

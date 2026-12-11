@@ -1137,8 +1137,32 @@ function escalationStatusLabel(
   const who = escalation.assignedName ? ` (${escalation.assignedName})` : "";
   const channel = escalation.channel === "email" ? "email" : "WhatsApp";
   switch (escalation.status) {
-    case "notified":
+    case "notified": {
+      if (escalation.metadata?.slaPausedAt) {
+        return escalation.assignedName
+          ? `Assumido por ${escalation.assignedName} — lembretes do SLA em pausa.`
+          : "Assumido — lembretes do SLA em pausa.";
+      }
+      if (escalation.escalatedAt) {
+        const info = escalation.metadata?.slaEscalated as
+          | { userName?: string | null; noRecipient?: boolean }
+          | undefined;
+        if (info?.noRecipient) {
+          return `Sem resposta ${relativeTime(
+            escalation.escalatedAt,
+          )}; não havia segundo responsável disponível.`;
+        }
+        return `Sem resposta — escalado${
+          info?.userName ? ` para ${info.userName}` : ""
+        } ${relativeTime(escalation.escalatedAt)}.`;
+      }
+      if (escalation.remindedAt) {
+        return `Equipa notificada por ${channel}${who}; lembrete enviado ${relativeTime(
+          escalation.remindedAt,
+        )}.`;
+      }
       return `Equipa notificada por ${channel}${who}.`;
+    }
     case "answered":
       return "Resposta da equipa registada e guardada como conhecimento.";
     case "failed":

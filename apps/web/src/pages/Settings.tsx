@@ -100,6 +100,10 @@ export default function Settings() {
     escalationWhatsapp: true,
     escalationEmail: false,
     escalationCooldownMinutes: 30,
+    escalationSlaEnabled: false,
+    escalationSlaMinutes: 30,
+    escalationSecondAfterMinutes: 60,
+    escalationSecondUserId: "",
   });
   const [savingCompany, setSavingCompany] = useState(false);
 
@@ -138,6 +142,11 @@ export default function Settings() {
         escalationEmail: data.settings?.escalationEmail ?? false,
         escalationCooldownMinutes:
           data.settings?.escalationCooldownMinutes ?? 30,
+        escalationSlaEnabled: data.settings?.escalationSlaEnabled ?? false,
+        escalationSlaMinutes: data.settings?.escalationSlaMinutes ?? 30,
+        escalationSecondAfterMinutes:
+          data.settings?.escalationSecondAfterMinutes ?? 60,
+        escalationSecondUserId: data.settings?.escalationSecondUserId ?? "",
       });
     } catch (err) {
       setError((err as Error).message);
@@ -383,6 +392,10 @@ export default function Settings() {
         escalationWhatsapp: companyForm.escalationWhatsapp,
         escalationEmail: companyForm.escalationEmail,
         escalationCooldownMinutes: companyForm.escalationCooldownMinutes,
+        escalationSlaEnabled: companyForm.escalationSlaEnabled,
+        escalationSlaMinutes: companyForm.escalationSlaMinutes,
+        escalationSecondAfterMinutes: companyForm.escalationSecondAfterMinutes,
+        escalationSecondUserId: companyForm.escalationSecondUserId || null,
       });
       setNotice("Definições da empresa guardadas.");
       await loadTenant();
@@ -778,6 +791,97 @@ export default function Settings() {
                   Notificar por email
                 </label>
               </div>
+
+              <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={companyForm.escalationSlaEnabled}
+                    disabled={!companyForm.escalationEnabled}
+                    onChange={(event) =>
+                      setCompanyForm((current) => ({
+                        ...current,
+                        escalationSlaEnabled: event.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  Ativar SLA: lembrete e segundo responsável
+                </label>
+                <p className="text-[11px] text-slate-500">
+                  Se ninguém responder ao aviso inicial, o responsável recebe um
+                  lembrete e, depois, outro colega é avisado. O pedido fica
+                  registado como “sem resposta” quando o SLA termina.
+                </p>
+                {companyForm.escalationEnabled &&
+                  companyForm.escalationSlaEnabled && (
+                    <>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <Field label="Lembrete após (min)">
+                          <Input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={companyForm.escalationSlaMinutes}
+                            onChange={(event) =>
+                              setCompanyForm((current) => ({
+                                ...current,
+                                escalationSlaMinutes:
+                                  Number(event.target.value) || 30,
+                              }))
+                            }
+                          />
+                        </Field>
+                        <Field label="Segundo aviso após (min)">
+                          <Input
+                            type="number"
+                            min={2}
+                            max={2880}
+                            value={companyForm.escalationSecondAfterMinutes}
+                            onChange={(event) =>
+                              setCompanyForm((current) => ({
+                                ...current,
+                                escalationSecondAfterMinutes:
+                                  Number(event.target.value) || 60,
+                              }))
+                            }
+                          />
+                        </Field>
+                      </div>
+                      <Field
+                        label="Segundo responsável (opcional)"
+                        hint="Se não escolheres ninguém, usamos um owner/admin ativo (exceto o responsável inicial)."
+                      >
+                        <Select
+                          value={companyForm.escalationSecondUserId}
+                          onChange={(event) =>
+                            setCompanyForm((current) => ({
+                              ...current,
+                              escalationSecondUserId: event.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">Owner/admin ativo (automático)</option>
+                          {users
+                            .filter(
+                              (item) =>
+                                item.status === "active" &&
+                                item.id !== companyForm.escalationUserId,
+                            )
+                            .map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.name}
+                                {item.phone
+                                  ? ` — ${item.phone}`
+                                  : " (sem telefone)"}
+                              </option>
+                            ))}
+                        </Select>
+                      </Field>
+                    </>
+                  )}
+              </div>
+
               {companyForm.escalationEmail && (
                 <p className="text-[11px] text-slate-500">
                   O envio de email requer SMTP configurado no servidor

@@ -240,6 +240,22 @@ export default function Escalations() {
                             ? ` · Responsável: ${item.assignedName}`
                             : ""}
                         </p>
+                        {slaStatus(item) && (
+                          <p
+                            className={
+                              item.escalatedAt
+                                ? "mt-1 inline-flex items-start gap-1 text-xs text-red-600"
+                                : "mt-1 inline-flex items-start gap-1 text-xs text-amber-700"
+                            }
+                          >
+                            {item.escalatedAt ? (
+                              <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0" />
+                            ) : (
+                              <Clock className="mt-0.5 h-3 w-3 shrink-0" />
+                            )}
+                            {slaStatus(item)}
+                          </p>
+                        )}
                       </div>
 
                       <blockquote className="mt-2 rounded-lg border-l-2 border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
@@ -373,4 +389,40 @@ function reasonLabel(reason: string | null): string {
     default:
       return reason ?? "Escalação";
   }
+}
+
+function slaStatus(item: EscalationListItem): string | null {
+  if (item.status !== "pending" && item.status !== "notified") return null;
+
+  if (item.metadata?.slaPausedAt) {
+    return item.assignedName
+      ? `Assumido por ${item.assignedName} — lembretes do SLA em pausa.`
+      : "Assumido — lembretes do SLA em pausa.";
+  }
+
+  if (item.escalatedAt) {
+    const info = item.metadata?.slaEscalated as
+      | {
+          userName?: string | null;
+          error?: string | null;
+          noRecipient?: boolean;
+        }
+      | undefined;
+    if (info?.noRecipient) {
+      return `Sem resposta ${relativeTime(item.escalatedAt)} — não havia segundo responsável disponível.`;
+    }
+    const who = info?.userName ? ` para ${info.userName}` : "";
+    const error = info?.error ? ` (falha: ${info.error})` : "";
+    return `Sem resposta — escalado${who} ${relativeTime(item.escalatedAt)}${error}`;
+  }
+
+  if (item.remindedAt) {
+    const info = item.metadata?.slaReminder as
+      | { error?: string | null }
+      | undefined;
+    const error = info?.error ? ` (falha: ${info.error})` : "";
+    return `Lembrete enviado ${relativeTime(item.remindedAt)}${error}`;
+  }
+
+  return null;
 }

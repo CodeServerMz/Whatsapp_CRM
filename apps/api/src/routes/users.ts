@@ -184,6 +184,22 @@ export default async function userRoutes(app: FastifyInstance) {
         if (!target) throw new AppError("Utilizador de escalação inválido", 400);
       }
 
+      if (input.escalationSecondUserId) {
+        const [target] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(
+              eq(users.id, input.escalationSecondUserId),
+              eq(users.tenantId, tenantId),
+            ),
+          )
+          .limit(1);
+        if (!target) {
+          throw new AppError("Segundo responsável de escalação inválido", 400);
+        }
+      }
+
       const settings = {
         ...(tenant.settings ?? {}),
         ...(input.aiModel ? { aiModel: input.aiModel } : {}),
@@ -207,6 +223,18 @@ export default async function userRoutes(app: FastifyInstance) {
           : {}),
         ...(input.escalationCooldownMinutes !== undefined
           ? { escalationCooldownMinutes: input.escalationCooldownMinutes }
+          : {}),
+        ...(input.escalationSlaEnabled !== undefined
+          ? { escalationSlaEnabled: input.escalationSlaEnabled }
+          : {}),
+        ...(input.escalationSlaMinutes !== undefined
+          ? { escalationSlaMinutes: input.escalationSlaMinutes }
+          : {}),
+        ...(input.escalationSecondAfterMinutes !== undefined
+          ? { escalationSecondAfterMinutes: input.escalationSecondAfterMinutes }
+          : {}),
+        ...(input.escalationSecondUserId !== undefined
+          ? { escalationSecondUserId: input.escalationSecondUserId }
           : {}),
       };
 

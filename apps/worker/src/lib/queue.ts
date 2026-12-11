@@ -10,6 +10,7 @@ export const QUEUE_NAMES = {
   historySync: "sync-history",
   learnHistory: "learn-history",
   escalationNotify: "escalation-notify",
+  escalationSla: "escalation-sla",
 } as const;
 
 let connection: IORedis | null = null;

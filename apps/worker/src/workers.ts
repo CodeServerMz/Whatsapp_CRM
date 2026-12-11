@@ -13,6 +13,7 @@ import {
 import { processHistorySync } from "./processors/history-sync.js";
 import { processLearnHistory } from "./processors/history-learning.js";
 import { processEscalationNotify } from "./processors/escalation.js";
+import { processEscalationSla } from "./processors/escalation-sla.js";
 import { startMaintenance, stopMaintenance } from "./lib/maintenance.js";
 
 const redisUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
@@ -80,6 +81,7 @@ create(QUEUE_NAMES.indexExample, (job) => processIndexExample(job.data), 1);
 create(QUEUE_NAMES.historySync, (job) => processHistorySync(job.data), 1);
 create(QUEUE_NAMES.learnHistory, (job) => processLearnHistory(job.data), 1);
 create(QUEUE_NAMES.escalationNotify, (job) => processEscalationNotify(job.data), 1);
+create(QUEUE_NAMES.escalationSla, (job) => processEscalationSla(job.data), 1);
 
 startMaintenance();
 
