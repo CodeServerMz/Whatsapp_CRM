@@ -84,3 +84,14 @@ export function duration(seconds: number): string {
   const rest = Math.round(seconds % 60);
   return `${minutes}m ${rest}s`;
 }
+
+/** Formata minutos em "X min" ou "X h Y min" (para métricas de SLA). */
+export function formatMinutes(minutes?: number | null): string {
+  if (minutes === null || minutes === undefined || !Number.isFinite(minutes)) {
+    return "—";
+  }
+  if (minutes < 60) return `${Math.max(1, Math.round(minutes))} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = Math.round(minutes % 60);
+  return rest > 0 ? `${hours} h ${rest} min` : `${hours} h`;
+}

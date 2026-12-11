@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   CheckCircle2,
   Clock,
@@ -29,9 +29,15 @@ import {
   Input,
   Loading,
   PageHeader,
+  Select,
   Spinner,
 } from "../components/ui";
-import { contactName, formatDateTime, relativeTime } from "../lib/utils";
+import {
+  contactName,
+  formatDateTime,
+  formatMinutes,
+  relativeTime,
+} from "../lib/utils";
 import { useEventStream } from "../hooks/useEventStream";
 
 const filters = [
@@ -42,6 +48,8 @@ const filters = [
   { key: "cancelled", label: "Canceladas" },
   { key: "", label: "Todas" },
 ];
+
+const PAGE_SIZE = 25;
 
 const emptyCounts = {
   open: 0,
@@ -62,12 +70,24 @@ function daysAgo(days: number): string {
 
 export default function Escalations() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [items, setItems] = useState<EscalationListItem[]>([]);
   const [counts, setCounts] = useState(emptyCounts);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [filter, setFilter] = useState("open");
+  const [filter, setFilter] = useState(() => {
+    const status = searchParams.get("status");
+    return status && filters.some((item) => item.key === status)
+      ? status
+      : "open";
+  });
   const [query, setQuery] = useState("");
+  const [assigned, setAssigned] = useState("");
+  const [listFrom, setListFrom] = useState("");
+  const [listTo, setListTo] = useState("");
+  const [page, setPage] = useState(0);
+  const [team, setTeam] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<EscalationMetrics | null>(null);
   const [metricsFrom, setMetricsFrom] = useState(daysAgo(30));
@@ -75,23 +95,51 @@ export default function Escalations() {
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [metricsError, setMetricsError] = useState("");
 
+  const loadSeq = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
-      const params = new URLSearchParams({ limit: "200" });
+      const params = new URLSearchParams({
+        limit: String(PAGE_SIZE),
+        offset: String(page * PAGE_SIZE),
+      });
       if (filter) params.set("status", filter);
       if (query.trim()) params.set("q", query.trim());
+      if (assigned) params.set("assignedUserId", assigned);
+      if (listFrom) params.set("from", listFrom);
+      if (listTo) params.set("to", listTo);
       const data = await api.get<EscalationsResponse>(
         `/escalations?${params.toString()}`,
       );
+      if (seq !== loadSeq.current) return;
       setItems(data.items);
+      setTotal(data.total ?? data.items.length);
       setCounts(data.counts ?? emptyCounts);
+      // Se a página atual ficou vazia (ex.: item resolvido), recua uma página.
+      if (data.items.length === 0 && page > 0) {
+        setPage((current) => Math.max(0, current - 1));
+      }
       setError("");
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [filter, query]);
+  }, [filter, query, assigned, listFrom, listTo, page]);
+
+  useEffect(() => {
+    api
+      .get<{ id: string; name: string }[]>("/users")
+      .then((rows) => setTeam(rows.map(({ id, name }) => ({ id, name }))))
+      .catch(() => undefined);
+  }, []);
+
+  // Qualquer mudança de filtro volta à primeira página.
+  useEffect(() => {
+    setPage(0);
+  }, [filter, query, assigned, listFrom, listTo]);
 
   const loadMetrics = useCallback(async () => {
     setMetricsLoading(true);
@@ -462,30 +510,84 @@ export default function Escalations() {
       </Card>
 
       <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-3">
-          <div className="flex flex-wrap gap-1.5">
-            {filters.map((item) => (
-              <button
-                key={item.key}
-                onClick={() => setFilter(item.key)}
-                className={
-                  filter === item.key
-                    ? "rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white"
-                    : "rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-200"
-                }
-              >
-                {item.label}
-              </button>
-            ))}
+        <div className="space-y-3 border-b border-slate-100 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {filters.map((item) => (
+                <button
+                  key={item.key}
+                  onClick={() => setFilter(item.key)}
+                  className={
+                    filter === item.key
+                      ? "rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white"
+                      : "rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-200"
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Procurar cliente ou pergunta..."
+                className="pl-9"
+              />
+            </div>
           </div>
-          <div className="relative w-full max-w-xs">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Procurar cliente ou pergunta..."
-              className="pl-9"
-            />
+
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-xs text-slate-500">
+              Responsável
+              <Select
+                value={assigned}
+                onChange={(event) => setAssigned(event.target.value)}
+                className="mt-1 w-48"
+              >
+                <option value="">Todos</option>
+                <option value="none">Sem responsável</option>
+                {team.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="text-xs text-slate-500">
+              De
+              <Input
+                type="date"
+                value={listFrom}
+                max={listTo || undefined}
+                onChange={(event) => setListFrom(event.target.value)}
+                className="mt-1 w-36"
+              />
+            </label>
+            <label className="text-xs text-slate-500">
+              Até
+              <Input
+                type="date"
+                value={listTo}
+                min={listFrom || undefined}
+                onChange={(event) => setListTo(event.target.value)}
+                className="mt-1 w-36"
+              />
+            </label>
+            {(assigned || listFrom || listTo) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setAssigned("");
+                  setListFrom("");
+                  setListTo("");
+                }}
+              >
+                Limpar filtros
+              </Button>
+            )}
           </div>
         </div>
 
@@ -735,6 +837,36 @@ export default function Escalations() {
             })}
           </div>
         )}
+
+        {!loading && total > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
+            <span>
+              {items.length === 0
+                ? `0 de ${total}`
+                : `${page * PAGE_SIZE + 1}–${
+                    page * PAGE_SIZE + items.length
+                  } de ${total}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={page === 0}
+                onClick={() => setPage((current) => Math.max(0, current - 1))}
+              >
+                Anterior
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={(page + 1) * PAGE_SIZE >= total}
+                onClick={() => setPage((current) => current + 1)}
+              >
+                Próxima
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
     </div>
   );
@@ -875,14 +1007,4 @@ function TimelineItem({
       </p>
     </li>
   );
-}
-
-function formatMinutes(minutes: number | null | undefined): string {
-  if (minutes === null || minutes === undefined || !Number.isFinite(minutes)) {
-    return "—";
-  }
-  if (minutes < 60) return `${Math.max(1, Math.round(minutes))} min`;
-  const hours = Math.floor(minutes / 60);
-  const rest = Math.round(minutes % 60);
-  return rest > 0 ? `${hours} h ${rest} min` : `${hours} h`;
 }

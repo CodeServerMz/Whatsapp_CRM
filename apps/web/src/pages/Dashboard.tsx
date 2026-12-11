@@ -3,15 +3,19 @@ import { Link } from "react-router-dom";
 import {
   ArrowRight,
   Bot,
+  CheckCircle2,
   Clock,
+  LifeBuoy,
   MessageSquare,
   ThumbsUp,
+  TriangleAlert,
   UserRound,
 } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   AnalyticsOverview,
   ConversationListItem,
+  EscalationMetrics,
   Paginated,
 } from "../lib/types";
 import {
@@ -21,7 +25,7 @@ import {
   EmptyState,
 } from "../components/ui";
 import { ConversationStatus } from "../components/StatusBadges";
-import { duration, percent, relativeTime } from "../lib/utils";
+import { duration, formatMinutes, percent, relativeTime } from "../lib/utils";
 import { contactName } from "../lib/utils";
 import { useEventStream } from "../hooks/useEventStream";
 import { useAuth } from "../contexts/AuthContext";
@@ -31,12 +35,22 @@ function Stat({
   label,
   value,
   hint,
+  tone,
 }: {
   icon: React.ReactNode;
   label: string;
   value: string | number;
   hint?: string;
+  tone?: "red" | "amber" | "green";
 }) {
+  const valueColor =
+    tone === "red"
+      ? "text-red-600"
+      : tone === "amber"
+        ? "text-amber-600"
+        : tone === "green"
+          ? "text-emerald-600"
+          : "text-slate-900";
   return (
     <Card className="p-4">
       <div className="flex items-center justify-between">
@@ -47,7 +61,7 @@ function Stat({
           {icon}
         </div>
       </div>
-      <p className="mt-3 text-2xl font-semibold text-slate-900">{value}</p>
+      <p className={`mt-3 text-2xl font-semibold ${valueColor}`}>{value}</p>
       {hint && <p className="mt-1 text-xs text-slate-400">{hint}</p>}
     </Card>
   );
@@ -60,21 +74,25 @@ export default function Dashboard() {
     { day: string; inbound: number; outbound: number }[]
   >([]);
   const [conversations, setConversations] = useState<ConversationListItem[]>([]);
+  const [escalations, setEscalations] = useState<EscalationMetrics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
     try {
-      const [overviewData, seriesData, conversationData] = await Promise.all([
-        api.get<AnalyticsOverview>("/analytics/overview"),
-        api.get<{ items: { day: string; inbound: number; outbound: number }[] }>(
-          "/analytics/timeseries",
-        ),
-        api.get<Paginated<ConversationListItem>>("/conversations?limit=8"),
-      ]);
+      const [overviewData, seriesData, conversationData, escalationData] =
+        await Promise.all([
+          api.get<AnalyticsOverview>("/analytics/overview"),
+          api.get<{ items: { day: string; inbound: number; outbound: number }[] }>(
+            "/analytics/timeseries",
+          ),
+          api.get<Paginated<ConversationListItem>>("/conversations?limit=8"),
+          api.get<EscalationMetrics>("/escalations/metrics"),
+        ]);
       setOverview(overviewData);
       setSeries(seriesData.items);
       setConversations(conversationData.items);
+      setEscalations(escalationData);
       setError("");
     } catch (err) {
       setError((err as Error).message);
@@ -91,6 +109,8 @@ export default function Dashboard() {
     {
       "message.created": () => void load(),
       "conversation.updated": () => void load(),
+      "escalation.updated": () => void load(),
+      "handoff.required": () => void load(),
     },
     true,
   );
@@ -148,6 +168,75 @@ export default function Dashboard() {
           value={duration(overview?.avgResponseSeconds ?? 0)}
           hint={`${percent(overview?.handoffRate ?? 0)} precisaram de humano`}
         />
+      </div>
+
+      {escalations && escalations.totals.unanswered > 0 && (
+        <Link
+          to="/escalations?status=unanswered"
+          className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 hover:bg-red-100"
+        >
+          <TriangleAlert className="h-4 w-4 shrink-0" />
+          <span>
+            {escalations.totals.unanswered} pedido(s) de apoio sem resposta. A
+            equipa deve intervir.
+          </span>
+          <ArrowRight className="ml-auto h-4 w-4" />
+        </Link>
+      )}
+
+      <div>
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900">Escalações</h2>
+          <Link to="/escalations" className="text-xs font-medium text-brand-600">
+            Gerir escalações
+          </Link>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Stat
+            icon={<LifeBuoy className="h-4 w-4" />}
+            label="Em aberto"
+            value={escalations?.totals.open ?? 0}
+            hint={`${escalations?.totals.total ?? 0} nos últimos 30 dias`}
+          />
+          <Stat
+            icon={<TriangleAlert className="h-4 w-4" />}
+            label="Sem resposta"
+            value={escalations?.totals.unanswered ?? 0}
+            tone={
+              (escalations?.totals.unanswered ?? 0) > 0 ? "red" : "green"
+            }
+            hint="SLA terminou sem resposta da equipa"
+          />
+          <Stat
+            icon={<Clock className="h-4 w-4" />}
+            label="Tempo médio"
+            value={formatMinutes(escalations?.response.avgMinutes)}
+            hint={`${escalations?.response.answered ?? 0} respondidas`}
+          />
+          <Stat
+            icon={<CheckCircle2 className="h-4 w-4" />}
+            label="Dentro do SLA"
+            value={
+              escalations?.response.withinSlaPct === null ||
+              escalations?.response.withinSlaPct === undefined
+                ? "—"
+                : `${escalations.response.withinSlaPct}%`
+            }
+            tone={
+              escalations?.response.withinSlaPct === null ||
+              escalations?.response.withinSlaPct === undefined
+                ? undefined
+                : escalations.response.withinSlaPct >= 80
+                  ? "green"
+                  : escalations.response.withinSlaPct >= 50
+                    ? "amber"
+                    : "red"
+            }
+            hint={`${escalations?.response.withinSla ?? 0}/${
+              escalations?.response.answered ?? 0
+            } em ${escalations?.slaMinutes ?? 30} min`}
+          />
+        </div>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-5">

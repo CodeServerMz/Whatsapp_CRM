@@ -1,5 +1,16 @@
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   contacts,
   conversations,
@@ -14,6 +25,9 @@ import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 import { publishEvent } from "../lib/realtime.js";
 import { recordAudit } from "../lib/audit.js";
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default async function escalationRoutes(app: FastifyInstance) {
   app.addHook("preHandler", app.authenticate);
 
@@ -22,13 +36,36 @@ export default async function escalationRoutes(app: FastifyInstance) {
     const query = request.query as {
       status?: string;
       q?: string;
+      assignedUserId?: string;
+      from?: string;
+      to?: string;
       limit?: string;
       offset?: string;
     };
-    const limit = Math.min(Number(query.limit ?? 100), 200);
+    const limit = Math.min(Math.max(Number(query.limit ?? 50), 1), 200);
     const offset = Math.max(Number(query.offset ?? 0), 0);
 
     const filters = [eq(escalationRequests.tenantId, tenantId)];
+
+    // Filtro por responsável; "none" mostra os pedidos sem responsável.
+    const assignedUserId = query.assignedUserId?.trim();
+    if (assignedUserId === "none") {
+      filters.push(isNull(escalationRequests.assignedUserId));
+    } else if (assignedUserId) {
+      if (!UUID_RE.test(assignedUserId)) {
+        throw new AppError("Responsável inválido", 400);
+      }
+      filters.push(eq(escalationRequests.assignedUserId, assignedUserId));
+    }
+
+    // Filtro por período de criação.
+    const from = parseBoundary(query.from, false);
+    const to = parseBoundary(query.to, true);
+    if (from && to && from.getTime() > to.getTime()) {
+      throw new AppError("Período inválido: a data inicial é posterior à final", 400);
+    }
+    if (from) filters.push(gte(escalationRequests.createdAt, from));
+    if (to) filters.push(lte(escalationRequests.createdAt, to));
 
     switch (query.status) {
       case "open":
@@ -64,7 +101,7 @@ export default async function escalationRoutes(app: FastifyInstance) {
 
     const where = and(...filters);
 
-    const [items, [totals]] = await Promise.all([
+    const [items, [totals], [filtered]] = await Promise.all([
       db
         .select({
           id: escalationRequests.id,
@@ -115,11 +152,20 @@ export default async function escalationRoutes(app: FastifyInstance) {
         })
         .from(escalationRequests)
         .where(eq(escalationRequests.tenantId, tenantId)),
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(escalationRequests)
+        .innerJoin(
+          conversations,
+          eq(conversations.id, escalationRequests.conversationId),
+        )
+        .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+        .where(where),
     ]);
 
     return {
       items,
-      total: items.length,
+      total: filtered?.total ?? 0,
       counts: totals ?? {
         open: 0,
         answered: 0,
@@ -129,6 +175,37 @@ export default async function escalationRoutes(app: FastifyInstance) {
         total: 0,
       },
     };
+  });
+
+  // Resumo leve para o badge da navegação e alertas in-app.
+  app.get("/summary", async (request) => {
+    const tenantId = request.authUser!.tenantId;
+    const [row] = await db
+      .select({
+        open: sql<number>`count(*) filter (where ${escalationRequests.status} in ('pending', 'notified', 'unanswered'))::int`,
+        pending: sql<number>`count(*) filter (where ${escalationRequests.status} = 'pending')::int`,
+        notified: sql<number>`count(*) filter (where ${escalationRequests.status} = 'notified')::int`,
+        unanswered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'unanswered')::int`,
+        answered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'answered')::int`,
+        failed: sql<number>`count(*) filter (where ${escalationRequests.status} in ('failed', 'skipped'))::int`,
+        cancelled: sql<number>`count(*) filter (where ${escalationRequests.status} = 'cancelled')::int`,
+        total: sql<number>`count(*)::int`,
+      })
+      .from(escalationRequests)
+      .where(eq(escalationRequests.tenantId, tenantId));
+
+    return (
+      row ?? {
+        open: 0,
+        pending: 0,
+        notified: 0,
+        unanswered: 0,
+        answered: 0,
+        failed: 0,
+        cancelled: 0,
+        total: 0,
+      }
+    );
   });
 
   // Métricas de SLA para o período pedido (por omissão, últimos 30 dias).

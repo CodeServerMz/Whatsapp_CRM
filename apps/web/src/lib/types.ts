@@ -161,6 +161,17 @@ export interface EscalationsResponse {
   };
 }
 
+export interface EscalationSummary {
+  open: number;
+  pending: number;
+  notified: number;
+  unanswered: number;
+  answered: number;
+  failed: number;
+  cancelled: number;
+  total: number;
+}
+
 export interface EscalationMetrics {
   period: { from: string; to: string };
   slaEnabled: boolean;

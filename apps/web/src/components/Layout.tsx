@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import {
   BookOpen,
@@ -16,6 +16,9 @@ import {
   Zap,
 } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
+import { api } from "../lib/api";
+import type { EscalationSummary } from "../lib/types";
+import { useEventStream } from "../hooks/useEventStream";
 import { cn, initials } from "../lib/utils";
 
 const navigation = [
@@ -33,6 +36,30 @@ const navigation = [
 export default function Layout() {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
+  const [escalations, setEscalations] = useState<EscalationSummary | null>(
+    null,
+  );
+
+  const loadEscalations = useCallback(async () => {
+    try {
+      const data = await api.get<EscalationSummary>("/escalations/summary");
+      setEscalations(data);
+    } catch {
+      // O badge é acessório; falhas não devem bloquear a navegação.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEscalations();
+  }, [loadEscalations]);
+
+  useEventStream(
+    {
+      "escalation.updated": () => void loadEscalations(),
+      "handoff.required": () => void loadEscalations(),
+    },
+    true,
+  );
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-100">
@@ -85,6 +112,25 @@ export default function Layout() {
             >
               <item.icon className="h-4 w-4" />
               {item.label}
+              {item.to === "/escalations" &&
+                escalations &&
+                escalations.open > 0 && (
+                  <span
+                    title={
+                      escalations.unanswered > 0
+                        ? `${escalations.unanswered} pedido(s) sem resposta`
+                        : `${escalations.open} pedido(s) em aberto`
+                    }
+                    className={cn(
+                      "ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-semibold",
+                      escalations.unanswered > 0
+                        ? "bg-red-500 text-white"
+                        : "bg-amber-300 text-slate-900",
+                    )}
+                  >
+                    {escalations.open}
+                  </span>
+                )}
             </NavLink>
           ))}
         </nav>
