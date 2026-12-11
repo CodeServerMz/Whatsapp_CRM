@@ -485,7 +485,8 @@ export const escalationRequests = pgTable("escalation_requests", {
     onDelete: "set null",
   }),
   channel: text("channel").notNull().default("whatsapp"), // whatsapp|email
-  status: text("status").notNull().default("pending"), // pending|notified|answered|failed|skipped
+  // pending|notified|unanswered|answered|failed|skipped|cancelled
+  status: text("status").notNull().default("pending"),
   reason: text("reason"),
   question: text("question").notNull().default(""),
   context: text("context").notNull().default(""),

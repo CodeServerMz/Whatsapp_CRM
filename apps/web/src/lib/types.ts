@@ -154,10 +154,47 @@ export interface EscalationsResponse {
   counts: {
     open: number;
     answered: number;
+    unanswered: number;
     failed: number;
     cancelled: number;
     total: number;
   };
+}
+
+export interface EscalationMetrics {
+  period: { from: string; to: string };
+  slaEnabled: boolean;
+  slaMinutes: number;
+  totals: {
+    total: number;
+    open: number;
+    answered: number;
+    unanswered: number;
+    failed: number;
+    cancelled: number;
+  };
+  response: {
+    answered: number;
+    avgMinutes: number | null;
+    medianMinutes: number | null;
+    withinSla: number;
+    withinSlaPct: number | null;
+  };
+  byResponsible: Array<{
+    userId: string | null;
+    name: string | null;
+    total: number;
+    answered: number;
+    unanswered: number;
+    avgMinutes: number | null;
+  }>;
+  byChannel: Array<{
+    channel: string;
+    total: number;
+    answered: number;
+    unanswered: number;
+    avgMinutes: number | null;
+  }>;
 }
 
 export interface Agent {

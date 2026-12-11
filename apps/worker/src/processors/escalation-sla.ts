@@ -238,6 +238,9 @@ export async function processEscalationSla(job: EscalationSlaJob): Promise<void>
   await db
     .update(escalationRequests)
     .set({
+      // O SLA terminou sem resposta. O pedido continua aberto para a equipa
+      // poder respondê-lo (ou cancelá-lo) mais tarde.
+      status: "unanswered",
       escalatedAt: now,
       metadata: {
         ...(escalation.metadata ?? {}),

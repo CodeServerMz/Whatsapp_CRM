@@ -60,12 +60,23 @@ export type PlaybookStatus = (typeof PLAYBOOK_STATUSES)[number];
 export const ESCALATION_STATUSES = [
   "pending",
   "notified",
+  // O SLA terminou sem ninguém responder; o pedido continua aberto até uma
+  // resposta humana ou cancelamento.
+  "unanswered",
   "answered",
   "failed",
   "skipped",
   "cancelled",
 ] as const;
 export type EscalationStatus = (typeof ESCALATION_STATUSES)[number];
+
+/** Pedidos ainda por resolver (inclui os que expiraram o SLA). */
+export const OPEN_ESCALATION_STATUSES = [
+  "pending",
+  "notified",
+  "unanswered",
+] as const;
+export type OpenEscalationStatus = (typeof OPEN_ESCALATION_STATUSES)[number];
 
 export const SESSION_STATUSES = [
   "STOPPED",

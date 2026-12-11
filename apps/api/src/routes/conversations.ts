@@ -16,6 +16,7 @@ import {
 import {
   conversationUpdateSchema,
   escalateConversationSchema,
+  OPEN_ESCALATION_STATUSES,
   sendMessageSchema,
 } from "@codezap/shared";
 import {
@@ -328,7 +329,7 @@ export default async function conversationRoutes(app: FastifyInstance) {
         and(
           eq(escalationRequests.tenantId, auth.tenantId),
           eq(escalationRequests.conversationId, id),
-          inArray(escalationRequests.status, ["pending", "notified"]),
+          inArray(escalationRequests.status, [...OPEN_ESCALATION_STATUSES]),
           gt(
             escalationRequests.createdAt,
             new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
@@ -750,7 +751,8 @@ async function captureEscalationAnswer(input: {
       and(
         eq(escalationRequests.tenantId, input.tenantId),
         eq(escalationRequests.conversationId, input.conversationId),
-        ne(escalationRequests.status, "answered"),
+        // Só fecha pedidos ainda por resolver; cancelados/falhados ficam como estão.
+        inArray(escalationRequests.status, [...OPEN_ESCALATION_STATUSES]),
         // Evita apanhar pedidos antigos e associar-lhes uma resposta nova.
         gt(
           escalationRequests.createdAt,

@@ -738,7 +738,8 @@ export default function Inbox() {
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-amber-700/90">
                         <span>{escalationStatusLabel(detail.escalation)}</span>
                         {(detail.escalation.status === "pending" ||
-                          detail.escalation.status === "notified") && (
+                          detail.escalation.status === "notified" ||
+                          detail.escalation.status === "unanswered") && (
                           <>
                             <button
                               type="button"
@@ -1165,6 +1166,33 @@ function escalationStatusLabel(
     }
     case "answered":
       return "Resposta da equipa registada e guardada como conhecimento.";
+    case "unanswered": {
+      if (escalation.metadata?.slaPausedAt) {
+        return escalation.assignedName
+          ? `Assumido por ${escalation.assignedName} — pedido sem resposta, a ser tratado.`
+          : "Assumido — pedido sem resposta, a ser tratado.";
+      }
+      const info = escalation.metadata?.slaEscalated as
+        | {
+            userName?: string | null;
+            noRecipient?: boolean;
+            error?: string | null;
+          }
+        | undefined;
+      if (info?.noRecipient) {
+        return escalation.escalatedAt
+          ? `Sem resposta desde ${relativeTime(
+              escalation.escalatedAt,
+            )} — não havia segundo responsável disponível.`
+          : "Sem resposta — o SLA terminou sem segundo responsável disponível.";
+      }
+      const error = info?.error ? ` (falha: ${info.error})` : "";
+      return escalation.escalatedAt
+        ? `Sem resposta — segundo aviso${
+            info?.userName ? ` para ${info.userName}` : ""
+          } ${relativeTime(escalation.escalatedAt)}${error}.`
+        : "Sem resposta — o SLA terminou sem resposta da equipa.";
+    }
     case "failed":
       return `Não foi possível notificar a equipa${
         escalation.error ? `: ${escalation.error}` : "."

@@ -1,18 +1,18 @@
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import {
   contacts,
   conversations,
   db,
   escalationRequests,
+  tenants,
   users,
 } from "@codezap/database";
+import { OPEN_ESCALATION_STATUSES } from "@codezap/shared";
 import { AppError, notFound } from "../lib/errors.js";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 import { publishEvent } from "../lib/realtime.js";
 import { recordAudit } from "../lib/audit.js";
-
-const OPEN_STATUSES = ["pending", "notified"] as const;
 
 export default async function escalationRoutes(app: FastifyInstance) {
   app.addHook("preHandler", app.authenticate);
@@ -33,7 +33,7 @@ export default async function escalationRoutes(app: FastifyInstance) {
     switch (query.status) {
       case "open":
         filters.push(
-          inArray(escalationRequests.status, [...OPEN_STATUSES]),
+          inArray(escalationRequests.status, [...OPEN_ESCALATION_STATUSES]),
         );
         break;
       case "failed":
@@ -43,6 +43,7 @@ export default async function escalationRoutes(app: FastifyInstance) {
         break;
       case "answered":
       case "cancelled":
+      case "unanswered":
         filters.push(eq(escalationRequests.status, query.status));
         break;
       default:
@@ -105,8 +106,9 @@ export default async function escalationRoutes(app: FastifyInstance) {
         .offset(offset),
       db
         .select({
-          open: sql<number>`count(*) filter (where ${escalationRequests.status} in ('pending', 'notified'))::int`,
+          open: sql<number>`count(*) filter (where ${escalationRequests.status} in ('pending', 'notified', 'unanswered'))::int`,
           answered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'answered')::int`,
+          unanswered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'unanswered')::int`,
           failed: sql<number>`count(*) filter (where ${escalationRequests.status} in ('failed', 'skipped'))::int`,
           cancelled: sql<number>`count(*) filter (where ${escalationRequests.status} = 'cancelled')::int`,
           total: sql<number>`count(*)::int`,
@@ -121,10 +123,122 @@ export default async function escalationRoutes(app: FastifyInstance) {
       counts: totals ?? {
         open: 0,
         answered: 0,
+        unanswered: 0,
         failed: 0,
         cancelled: 0,
         total: 0,
       },
+    };
+  });
+
+  // Métricas de SLA para o período pedido (por omissão, últimos 30 dias).
+  app.get("/metrics", async (request) => {
+    const tenantId = request.authUser!.tenantId;
+    const query = request.query as { from?: string; to?: string };
+
+    const to = parseBoundary(query.to, true) ?? new Date();
+    const from =
+      parseBoundary(query.from, false) ??
+      new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
+    if (from.getTime() > to.getTime()) {
+      throw new AppError("Período inválido: a data inicial é posterior à final", 400);
+    }
+
+    const [tenant] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    const settings = (tenant?.settings ?? {}) as {
+      escalationSlaEnabled?: boolean;
+      escalationSlaMinutes?: number;
+    };
+    const slaMinutes = clampMinutes(settings.escalationSlaMinutes, 30, 1440);
+
+    const period = and(
+      eq(escalationRequests.tenantId, tenantId),
+      gte(escalationRequests.createdAt, from),
+      lte(escalationRequests.createdAt, to),
+    );
+
+    // Minutos entre a notificação (ou criação) e a resposta humana.
+    const responseMinutes = sql`extract(epoch from (${escalationRequests.answeredAt} - coalesce(${escalationRequests.notifiedAt}, ${escalationRequests.createdAt}))) / 60`;
+    const answeredFilter = sql`${escalationRequests.status} = 'answered' and ${escalationRequests.answeredAt} is not null`;
+
+    const [[totals], [response], byResponsible, byChannel] = await Promise.all([
+      db
+        .select({
+          total: sql<number>`count(*)::int`,
+          open: sql<number>`count(*) filter (where ${escalationRequests.status} in ('pending', 'notified', 'unanswered'))::int`,
+          answered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'answered')::int`,
+          unanswered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'unanswered')::int`,
+          failed: sql<number>`count(*) filter (where ${escalationRequests.status} in ('failed', 'skipped'))::int`,
+          cancelled: sql<number>`count(*) filter (where ${escalationRequests.status} = 'cancelled')::int`,
+        })
+        .from(escalationRequests)
+        .where(period),
+      db
+        .select({
+          answered: sql<number>`count(*) filter (where ${answeredFilter})::int`,
+          avgMinutes: sql<number | null>`round(avg(${responseMinutes}) filter (where ${answeredFilter}))::int`,
+          medianMinutes: sql<number | null>`round(percentile_cont(0.5) within group (order by ${responseMinutes}) filter (where ${answeredFilter}))::int`,
+          withinSla: sql<number>`count(*) filter (where ${answeredFilter} and ${responseMinutes} <= coalesce(nullif(${escalationRequests.metadata}->>'slaTargetMinutes', '')::numeric, ${slaMinutes}))::int`,
+        })
+        .from(escalationRequests)
+        .where(period),
+      db
+        .select({
+          userId: escalationRequests.assignedUserId,
+          name: users.name,
+          total: sql<number>`count(*)::int`,
+          answered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'answered')::int`,
+          unanswered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'unanswered')::int`,
+          avgMinutes: sql<number | null>`round(avg(${responseMinutes}) filter (where ${answeredFilter}))::int`,
+        })
+        .from(escalationRequests)
+        .leftJoin(users, eq(users.id, escalationRequests.assignedUserId))
+        .where(period)
+        .groupBy(escalationRequests.assignedUserId, users.name)
+        .orderBy(desc(sql`count(*)`)),
+      db
+        .select({
+          channel: escalationRequests.channel,
+          total: sql<number>`count(*)::int`,
+          answered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'answered')::int`,
+          unanswered: sql<number>`count(*) filter (where ${escalationRequests.status} = 'unanswered')::int`,
+          avgMinutes: sql<number | null>`round(avg(${responseMinutes}) filter (where ${answeredFilter}))::int`,
+        })
+        .from(escalationRequests)
+        .where(period)
+        .groupBy(escalationRequests.channel)
+        .orderBy(desc(sql`count(*)`)),
+    ]);
+
+    const answered = response?.answered ?? 0;
+    const withinSla = response?.withinSla ?? 0;
+
+    return {
+      period: { from: from.toISOString(), to: to.toISOString() },
+      slaEnabled: settings.escalationSlaEnabled === true,
+      slaMinutes,
+      totals: totals ?? {
+        total: 0,
+        open: 0,
+        answered: 0,
+        unanswered: 0,
+        failed: 0,
+        cancelled: 0,
+      },
+      response: {
+        answered,
+        avgMinutes: response?.avgMinutes ?? null,
+        medianMinutes: response?.medianMinutes ?? null,
+        withinSla,
+        withinSlaPct:
+          answered > 0 ? Math.round((withinSla / answered) * 100) : null,
+      },
+      byResponsible,
+      byChannel,
     };
   });
 
@@ -251,6 +365,13 @@ export default async function escalationRoutes(app: FastifyInstance) {
       .limit(1);
     if (!escalation) throw notFound("Escalação");
 
+    if (escalation.status === "answered") {
+      throw new AppError("Esta escalação já foi respondida", 409);
+    }
+    if (escalation.status === "cancelled") {
+      throw new AppError("Esta escalação foi cancelada", 409);
+    }
+
     const [conversation] = await db
       .update(conversations)
       .set({
@@ -299,4 +420,20 @@ export default async function escalationRoutes(app: FastifyInstance) {
 
     return { escalation: updated, conversation };
   });
+}
+
+function parseBoundary(value: string | undefined, endOfDay: boolean): Date | null {
+  if (!value?.trim()) return null;
+  const raw = value.trim();
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? `${raw}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`
+    : raw;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function clampMinutes(value: unknown, fallback: number, max: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(Math.round(parsed), 1), max);
 }

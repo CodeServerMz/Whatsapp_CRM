@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  ESCALATION_STATUSES,
+  OPEN_ESCALATION_STATUSES,
+} from "./constants.js";
+import {
   createUserSchema,
   escalateConversationSchema,
   messageUpdateSchema,
@@ -61,6 +65,18 @@ test("tenantSettingsSchema valida o SLA de escalação", () => {
   assert.throws(() =>
     tenantSettingsSchema.parse({ escalationSecondAfterMinutes: 2881 }),
   );
+});
+
+test("os estados de escalação incluem 'sem resposta' e os abertos são um subconjunto", () => {
+  assert.ok(ESCALATION_STATUSES.includes("unanswered"));
+  assert.deepEqual([...OPEN_ESCALATION_STATUSES], [
+    "pending",
+    "notified",
+    "unanswered",
+  ]);
+  for (const status of OPEN_ESCALATION_STATUSES) {
+    assert.ok(ESCALATION_STATUSES.includes(status));
+  }
 });
 
 test("wahaSessionCreateSchema ativa a importação de histórico por omissão", () => {

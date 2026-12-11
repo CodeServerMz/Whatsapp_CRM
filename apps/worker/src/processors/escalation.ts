@@ -41,6 +41,7 @@ export type TenantSettings = {
 export type EscalationStatus =
   | "pending"
   | "notified"
+  | "unanswered"
   | "answered"
   | "failed"
   | "skipped"
@@ -152,7 +153,8 @@ export async function processEscalationNotify(job: EscalationJob): Promise<void>
           eq(escalationRequests.tenantId, job.tenantId),
           gt(escalationRequests.createdAt, since),
           // Só conta como "já avisámos" se a notificação foi mesmo entregue.
-          inArray(escalationRequests.status, ["notified", "answered"]),
+          // "unanswered" também conta: evita novos avisos logo após o SLA expirar.
+          inArray(escalationRequests.status, ["notified", "unanswered", "answered"]),
         ),
       )
       .limit(1);
@@ -204,6 +206,17 @@ export async function processEscalationNotify(job: EscalationJob): Promise<void>
   });
   const { status, channel, error, notifiedAt } = notification;
   const meta = notification.meta;
+
+  // Guarda o alvo de SLA deste ciclo para as métricas continuarem corretas
+  // mesmo que as definições mudem mais tarde.
+  if (settings.escalationSlaEnabled) {
+    const slaMinutes = clampMinutes(settings.escalationSlaMinutes, 30, 1440);
+    meta.slaTargetMinutes = slaMinutes;
+    meta.slaSecondAfterMinutes = Math.max(
+      clampMinutes(settings.escalationSecondAfterMinutes, 60, 2880),
+      slaMinutes + 1,
+    );
+  }
 
   const previousMeta = { ...(existing?.metadata ?? {}) };
   // Um novo aviso começa um novo ciclo de SLA; limpa o estado do ciclo anterior.
