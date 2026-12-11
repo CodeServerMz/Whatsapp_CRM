@@ -292,6 +292,31 @@ export interface WhatsappSession {
   createdAt: string;
 }
 
+export interface LearningExample {
+  id: string;
+  agentId: string | null;
+  agentName: string | null;
+  input: string;
+  idealOutput: string;
+  source: string;
+  isActive: boolean;
+  hasEmbedding: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LearningStats {
+  total: number;
+  active: number;
+  inactive: number;
+  indexed: number;
+  pending: number;
+  feedback: number;
+  escalation: number;
+  history: number;
+  manual: number;
+}
+
 export interface FeedbackItem {
   id: string;
   rating: "good" | "bad";

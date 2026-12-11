@@ -197,6 +197,24 @@ export const promoteFeedbackSchema = z.object({
   knowledgeBaseId: id.optional().nullable(),
 });
 
+export const learningExampleCreateSchema = z.object({
+  agentId: id.optional().nullable(),
+  input: z.string().trim().min(1).max(4000),
+  idealOutput: z.string().trim().min(1).max(8000),
+  isActive: z.boolean().default(true),
+});
+
+export const learningExampleUpdateSchema = z
+  .object({
+    agentId: id.optional().nullable(),
+    input: z.string().trim().min(1).max(4000).optional(),
+    idealOutput: z.string().trim().min(1).max(8000).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Nada para atualizar",
+  });
+
 export const playbookCreateSchema = z.object({
   name: z.string().min(2).max(120),
   description: z.string().max(500).optional().nullable(),

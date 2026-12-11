@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import {
   db,
   faqs,
@@ -239,7 +239,11 @@ async function loadLearningExamples(input: {
     .where(
       and(
         eq(learningExamples.tenantId, input.tenantId),
-        eq(learningExamples.agentId, input.agentId),
+        // Exemplos sem agente aplicam-se a todos os agentes do tenant.
+        or(
+          eq(learningExamples.agentId, input.agentId),
+          isNull(learningExamples.agentId),
+        ),
         eq(learningExamples.isActive, true),
       ),
     )
@@ -254,7 +258,7 @@ async function hasEmbeddedLearningExamples(
     SELECT EXISTS(
       SELECT 1 FROM learning_examples
       WHERE tenant_id = ${tenantId}
-        AND agent_id = ${agentId}
+        AND (agent_id = ${agentId} OR agent_id IS NULL)
         AND is_active = true
         AND embedding IS NOT NULL
     ) AS present
@@ -299,7 +303,7 @@ export async function retrieveLearningExamples(input: {
     SELECT input, ideal_output
     FROM learning_examples
     WHERE tenant_id = ${input.tenantId}
-      AND agent_id = ${input.agentId}
+      AND (agent_id = ${input.agentId} OR agent_id IS NULL)
       AND is_active = true
       AND embedding IS NOT NULL
     ORDER BY embedding <=> ${vectorLiteral(embedding)}::vector

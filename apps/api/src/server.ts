@@ -17,6 +17,7 @@ import messageRoutes from "./routes/messages.js";
 import agentRoutes from "./routes/agents.js";
 import knowledgeRoutes from "./routes/knowledge.js";
 import feedbackRoutes from "./routes/feedback.js";
+import learningRoutes from "./routes/learning.js";
 import playbookRoutes from "./routes/playbooks.js";
 import wahaRoutes from "./routes/waha.js";
 import webhookRoutes from "./routes/webhooks.js";
@@ -158,6 +159,7 @@ export async function buildServer() {
   await app.register(agentRoutes, { prefix: "/agents" });
   await app.register(knowledgeRoutes, { prefix: "/knowledge" });
   await app.register(feedbackRoutes, { prefix: "/feedback" });
+  await app.register(learningRoutes, { prefix: "/learning" });
   await app.register(playbookRoutes, { prefix: "/playbooks" });
   await app.register(wahaRoutes, { prefix: "/waha" });
   await app.register(webhookRoutes, { prefix: "/webhooks" });

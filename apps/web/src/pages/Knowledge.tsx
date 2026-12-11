@@ -7,6 +7,8 @@ import {
   HelpCircle,
   Pencil,
   Plus,
+  Power,
+  PowerOff,
   RefreshCw,
   Search,
   Trash2,
@@ -14,7 +16,14 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { Faq, KnowledgeBase, KnowledgeDocument } from "../lib/types";
+import type {
+  Agent,
+  Faq,
+  KnowledgeBase,
+  KnowledgeDocument,
+  LearningExample,
+  LearningStats,
+} from "../lib/types";
 import {
   Badge,
   Button,
@@ -74,6 +83,26 @@ export default function Knowledge() {
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<any[]>([]);
 
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [examples, setExamples] = useState<LearningExample[]>([]);
+  const [learningStats, setLearningStats] = useState<LearningStats | null>(null);
+  const [loadingExamples, setLoadingExamples] = useState(false);
+  const [exampleFilter, setExampleFilter] = useState<"active" | "inactive" | "all">(
+    "active",
+  );
+  const [processingExampleId, setProcessingExampleId] = useState<string | null>(
+    null,
+  );
+  const [exampleModal, setExampleModal] = useState(false);
+  const [savingExample, setSavingExample] = useState(false);
+  const [exampleForm, setExampleForm] = useState<{
+    id?: string;
+    agentId: string;
+    input: string;
+    idealOutput: string;
+    isActive: boolean;
+  }>({ agentId: "", input: "", idealOutput: "", isActive: true });
+
   const loadBases = useCallback(async () => {
     try {
       const [baseData, faqData] = await Promise.all([
@@ -130,9 +159,37 @@ export default function Knowledge() {
     }
   }, []);
 
+  const loadLearning = useCallback(async () => {
+    setLoadingExamples(true);
+    try {
+      const params = new URLSearchParams({ limit: "100" });
+      if (exampleFilter !== "all") {
+        params.set("active", String(exampleFilter === "active"));
+      }
+      const [exampleData, statsData, agentData] = await Promise.all([
+        api.get<{ items: LearningExample[]; total: number }>(
+          `/learning/examples?${params.toString()}`,
+        ),
+        api.get<LearningStats>("/learning/stats"),
+        api.get<Agent[]>("/agents"),
+      ]);
+      setExamples(exampleData.items);
+      setLearningStats(statsData);
+      setAgents(agentData);
+      setError("");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingExamples(false);
+    }
+  }, [exampleFilter]);
+
   useEffect(() => {
-    if (tab === "learning") void loadPending();
-  }, [tab, loadPending]);
+    if (tab === "learning") {
+      void loadPending();
+      void loadLearning();
+    }
+  }, [tab, loadPending, loadLearning]);
 
   const createBase = async () => {
     try {
@@ -338,6 +395,100 @@ export default function Knowledge() {
       setError((err as Error).message);
     } finally {
       setProcessingFaqId(null);
+    }
+  };
+
+  const openExample = (example?: LearningExample) => {
+    setExampleForm(
+      example
+        ? {
+            id: example.id,
+            agentId: example.agentId ?? "",
+            input: example.input,
+            idealOutput: example.idealOutput,
+            isActive: example.isActive,
+          }
+        : { agentId: "", input: "", idealOutput: "", isActive: true },
+    );
+    setExampleModal(true);
+  };
+
+  const saveExample = async () => {
+    if (!exampleForm.input.trim() || !exampleForm.idealOutput.trim()) return;
+    setSavingExample(true);
+    setError("");
+    setNotice("");
+    try {
+      const payload = {
+        agentId: exampleForm.agentId || null,
+        input: exampleForm.input.trim(),
+        idealOutput: exampleForm.idealOutput.trim(),
+        isActive: exampleForm.isActive,
+      };
+      if (exampleForm.id) {
+        await api.patch(`/learning/examples/${exampleForm.id}`, payload);
+        setNotice("Exemplo atualizado e reenviado para indexação.");
+      } else {
+        await api.post("/learning/examples", payload);
+        setNotice("Exemplo criado e enviado para indexação.");
+      }
+      setExampleModal(false);
+      await loadLearning();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingExample(false);
+    }
+  };
+
+  const toggleExample = async (example: LearningExample) => {
+    setProcessingExampleId(example.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/learning/examples/${example.id}`, {
+        isActive: !example.isActive,
+      });
+      setNotice(
+        example.isActive
+          ? "Exemplo desativado; a IA deixa de o usar."
+          : "Exemplo reativado e enviado para indexação.",
+      );
+      await loadLearning();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setProcessingExampleId(null);
+    }
+  };
+
+  const reindexExample = async (example: LearningExample) => {
+    setProcessingExampleId(example.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(`/learning/examples/${example.id}/reindex`);
+      setNotice("Reindexação enfileirada. O indicador atualiza em instantes.");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setProcessingExampleId(null);
+    }
+  };
+
+  const deleteExample = async (example: LearningExample) => {
+    if (!window.confirm("Eliminar este exemplo de aprendizagem?")) return;
+    setProcessingExampleId(example.id);
+    setError("");
+    setNotice("");
+    try {
+      await api.delete(`/learning/examples/${example.id}`);
+      setNotice("Exemplo eliminado.");
+      await loadLearning();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setProcessingExampleId(null);
     }
   };
 
@@ -647,6 +798,7 @@ export default function Knowledge() {
           )}
         </Card>
       ) : tab === "learning" ? (
+        <>
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
             <div>
@@ -759,6 +911,252 @@ export default function Knowledge() {
             </div>
           )}
         </Card>
+
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
+            <div>
+              <h2 className="text-sm font-semibold">Base de aprendizagem da IA</h2>
+              <p className="text-xs text-slate-400">
+                Exemplos pergunta/resposta usados como referência. Só os ativos e
+                indexados entram no contexto da IA.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {learningStats && (
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge tone="green">{learningStats.active} ativos</Badge>
+                  <Badge tone="slate">{learningStats.inactive} inativos</Badge>
+                  <Badge tone={learningStats.pending > 0 ? "yellow" : "blue"}>
+                    {learningStats.pending} por indexar
+                  </Badge>
+                </div>
+              )}
+              <Select
+                value={exampleFilter}
+                onChange={(event) =>
+                  setExampleFilter(
+                    event.target.value as "active" | "inactive" | "all",
+                  )
+                }
+                className="h-8 w-28 py-0 text-xs"
+              >
+                <option value="active">Ativos</option>
+                <option value="inactive">Inativos</option>
+                <option value="all">Todos</option>
+              </Select>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={loadingExamples}
+                onClick={() => void loadLearning()}
+              >
+                {loadingExamples ? (
+                  <Spinner className="h-4 w-4" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
+                )}
+                Atualizar
+              </Button>
+              <Button size="sm" onClick={() => openExample()}>
+                <Plus className="h-4 w-4" /> Novo exemplo
+              </Button>
+            </div>
+          </div>
+
+          {learningStats && (
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-2 text-[11px] text-slate-500">
+              <span className="font-medium text-slate-600">Origem:</span>
+              <span>Feedback {learningStats.feedback}</span>
+              <span>Escalações {learningStats.escalation}</span>
+              <span>Histórico {learningStats.history}</span>
+              <span>Manual {learningStats.manual}</span>
+              <span className="ml-auto">
+                {learningStats.indexed}/{learningStats.total} indexados
+              </span>
+            </div>
+          )}
+
+          {loadingExamples ? (
+            <Loading />
+          ) : examples.length === 0 ? (
+            <EmptyState
+              icon={<GraduationCap className="h-8 w-8" />}
+              title="Sem exemplos de aprendizagem"
+              description="Cria um exemplo manual, promove feedback positivo ou aprende a partir do histórico."
+              action={
+                <Button size="sm" onClick={() => openExample()}>
+                  <Plus className="h-4 w-4" /> Criar exemplo
+                </Button>
+              }
+            />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {examples.map((example) => (
+                <div key={example.id} className="flex items-start gap-3 px-4 py-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={example.isActive ? "green" : "slate"}>
+                        {example.isActive ? "Ativo" : "Inativo"}
+                      </Badge>
+                      <Badge tone="blue">
+                        {example.agentName ?? "Todos os agentes"}
+                      </Badge>
+                      <Badge tone="purple">{sourceLabel(example.source)}</Badge>
+                      {example.isActive && !example.hasEmbedding && (
+                        <Badge tone="yellow">Por indexar</Badge>
+                      )}
+                    </div>
+                    <p className="mt-2 text-sm font-medium text-slate-800">
+                      {example.input}
+                    </p>
+                    <p className="mt-1 whitespace-pre-wrap text-sm text-slate-500">
+                      {example.idealOutput}
+                    </p>
+                    <p className="mt-1 text-[10px] uppercase tracking-wide text-slate-400">
+                      {formatDate(example.createdAt)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      title="Editar"
+                      onClick={() => openExample(example)}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      title={example.isActive ? "Desativar" : "Ativar"}
+                      disabled={processingExampleId === example.id}
+                      onClick={() => void toggleExample(example)}
+                    >
+                      {example.isActive ? (
+                        <PowerOff className="h-4 w-4 text-amber-600" />
+                      ) : (
+                        <Power className="h-4 w-4 text-emerald-600" />
+                      )}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      title="Reindexar"
+                      disabled={processingExampleId === example.id}
+                      onClick={() => void reindexExample(example)}
+                    >
+                      {processingExampleId === example.id ? (
+                        <Spinner className="h-4 w-4" />
+                      ) : (
+                        <RefreshCw className="h-4 w-4" />
+                      )}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      title="Eliminar"
+                      disabled={processingExampleId === example.id}
+                      onClick={() => void deleteExample(example)}
+                    >
+                      <Trash2 className="h-4 w-4 text-red-500" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Modal
+          open={exampleModal}
+          onClose={() => setExampleModal(false)}
+          title={exampleForm.id ? "Editar exemplo" : "Novo exemplo"}
+          description="Um bom exemplo mostra à IA o tom, o nível de detalhe e o formato da resposta."
+          size="lg"
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setExampleModal(false)}>
+                Cancelar
+              </Button>
+              <Button
+                onClick={() => void saveExample()}
+                disabled={
+                  savingExample ||
+                  !exampleForm.input.trim() ||
+                  !exampleForm.idealOutput.trim()
+                }
+              >
+                {savingExample ? <Spinner className="h-4 w-4" /> : null}
+                {exampleForm.id ? "Guardar" : "Criar exemplo"}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-4">
+            <Field
+              label="Agente"
+              hint="Sem agente, o exemplo aplica-se a todos os agentes do tenant."
+            >
+              <Select
+                value={exampleForm.agentId}
+                onChange={(event) =>
+                  setExampleForm((current) => ({
+                    ...current,
+                    agentId: event.target.value,
+                  }))
+                }
+              >
+                <option value="">Todos os agentes</option>
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Pergunta do cliente">
+              <Textarea
+                rows={3}
+                value={exampleForm.input}
+                onChange={(event) =>
+                  setExampleForm((current) => ({
+                    ...current,
+                    input: event.target.value,
+                  }))
+                }
+                placeholder="Ex.: Quanto custa o plano anual?"
+              />
+            </Field>
+            <Field label="Resposta ideal">
+              <Textarea
+                rows={6}
+                value={exampleForm.idealOutput}
+                onChange={(event) =>
+                  setExampleForm((current) => ({
+                    ...current,
+                    idealOutput: event.target.value,
+                  }))
+                }
+                placeholder="Resposta clara, correta e no tom da marca."
+              />
+            </Field>
+            <label className="flex items-center gap-2 text-sm text-slate-600">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-slate-300"
+                checked={exampleForm.isActive}
+                onChange={(event) =>
+                  setExampleForm((current) => ({
+                    ...current,
+                    isActive: event.target.checked,
+                  }))
+                }
+              />
+              Exemplo ativo (usado pela IA)
+            </label>
+          </div>
+        </Modal>
+        </>
       ) : (
         <Card className="p-4">
           <div className="flex gap-2">
@@ -953,4 +1351,19 @@ export default function Knowledge() {
       </Modal>
     </div>
   );
+}
+
+function sourceLabel(source: string): string {
+  switch (source) {
+    case "feedback":
+      return "Feedback";
+    case "escalation":
+      return "Escalação";
+    case "history":
+      return "Histórico";
+    case "manual":
+      return "Manual";
+    default:
+      return source;
+  }
 }
