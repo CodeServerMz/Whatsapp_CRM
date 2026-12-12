@@ -5,6 +5,8 @@ import {
   OPEN_ESCALATION_STATUSES,
 } from "./constants.js";
 import {
+  automationRuleCreateSchema,
+  businessHoursSchema,
   createUserSchema,
   escalateConversationSchema,
   messageUpdateSchema,
@@ -93,4 +95,54 @@ test("wahaSessionCreateSchema respeita fullSync explícito", () => {
     fullSync: true,
   });
   assert.equal(parsed.fullSync, true);
+});
+
+test("businessHoursSchema aceita dias válidos e rejeita horas inválidas", () => {
+  const parsed = businessHoursSchema.parse({
+    "1": { enabled: true, start: "08:00", end: "17:30" },
+    "0": { enabled: false, start: "09:00", end: "13:00" },
+  });
+  assert.equal(parsed["1"]?.end, "17:30");
+  assert.throws(() =>
+    businessHoursSchema.parse({
+      "1": { enabled: true, start: "8:00", end: "17:00" },
+    }),
+  );
+  assert.throws(() =>
+    businessHoursSchema.parse({
+      "7": { enabled: true, start: "08:00", end: "17:00" },
+    }),
+  );
+});
+
+test("automationRuleCreateSchema exige o gatilho correto", () => {
+  const keyword = automationRuleCreateSchema.parse({
+    name: "Pedido de preço",
+    triggerType: "keyword",
+    keywords: "preço, tabela",
+  });
+  assert.equal(keyword.triggerType, "keyword");
+
+  assert.throws(() =>
+    automationRuleCreateSchema.parse({
+      name: "Sem palavra-chave",
+      triggerType: "keyword",
+      keywords: "   ",
+    }),
+  );
+  assert.throws(() =>
+    automationRuleCreateSchema.parse({
+      name: "Sem etiqueta",
+      triggerType: "tag",
+    }),
+  );
+  assert.equal(
+    automationRuleCreateSchema.parse({
+      name: "VIP",
+      triggerType: "tag",
+      tag: "vip",
+      pauseAi: true,
+    }).tag,
+    "vip",
+  );
 });

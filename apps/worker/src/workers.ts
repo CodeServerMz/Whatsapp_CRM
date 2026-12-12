@@ -15,6 +15,7 @@ import { processLearnHistory } from "./processors/history-learning.js";
 import { processEscalationNotify } from "./processors/escalation.js";
 import { processEscalationSla } from "./processors/escalation-sla.js";
 import { startMaintenance, stopMaintenance } from "./lib/maintenance.js";
+import { startFollowUps, stopFollowUps } from "./lib/follow-up.js";
 
 const redisUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
 
@@ -84,6 +85,7 @@ create(QUEUE_NAMES.escalationNotify, (job) => processEscalationNotify(job.data),
 create(QUEUE_NAMES.escalationSla, (job) => processEscalationSla(job.data), 1);
 
 startMaintenance();
+startFollowUps();
 
 console.log("CodeZapCRM worker iniciado");
 
@@ -91,6 +93,7 @@ const shutdown = async (signal: string) => {
   console.log(`[worker] A encerrar (${signal})...`);
   try {
     stopMaintenance();
+    stopFollowUps();
     await Promise.all(workers.map((worker) => worker.close()));
     await Promise.all(connections.map((conn) => conn.quit()));
     await closeQueues();

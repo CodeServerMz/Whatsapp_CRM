@@ -236,6 +236,33 @@ export default async function userRoutes(app: FastifyInstance) {
         ...(input.escalationSecondUserId !== undefined
           ? { escalationSecondUserId: input.escalationSecondUserId }
           : {}),
+        ...(input.businessHoursEnabled !== undefined
+          ? { businessHoursEnabled: input.businessHoursEnabled }
+          : {}),
+        ...(input.businessHours !== undefined
+          ? { businessHours: input.businessHours }
+          : {}),
+        ...(input.outsideHoursMessage !== undefined
+          ? { outsideHoursMessage: input.outsideHoursMessage }
+          : {}),
+        ...(input.outsideHoursCooldownMinutes !== undefined
+          ? {
+              outsideHoursCooldownMinutes:
+                input.outsideHoursCooldownMinutes,
+            }
+          : {}),
+        ...(input.followUpEnabled !== undefined
+          ? { followUpEnabled: input.followUpEnabled }
+          : {}),
+        ...(input.followUpAfterMinutes !== undefined
+          ? { followUpAfterMinutes: input.followUpAfterMinutes }
+          : {}),
+        ...(input.followUpMessage !== undefined
+          ? { followUpMessage: input.followUpMessage }
+          : {}),
+        ...(input.followUpMax !== undefined
+          ? { followUpMax: input.followUpMax }
+          : {}),
       };
 
       const [updated] = await db

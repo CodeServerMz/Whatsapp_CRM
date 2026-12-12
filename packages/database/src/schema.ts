@@ -143,6 +143,16 @@ export const conversations = pgTable("conversations", {
   lastMessagePreview: text("last_message_preview"),
   unreadCount: integer("unread_count").notNull().default(0),
   tags: jsonb("tags").$type<string[]>().notNull().default([]),
+  // Estado das automações por conversa: mapa ruleId -> ISO da última execução
+  // (usado para respeitar o cooldown de cada regra).
+  automationState: jsonb("automation_state")
+    .$type<Record<string, string>>()
+    .notNull()
+    .default({}),
+  // Follow-up automático: quantos foram enviados desde a última mensagem do
+  // cliente e quando foi o último (repostos quando o cliente responde).
+  followUpCount: integer("follow_up_count").notNull().default(0),
+  followUpSentAt: timestamp("follow_up_sent_at", { withTimezone: true }),
   metadata: jsonb("metadata")
     .$type<Record<string, unknown>>()
     .notNull()
@@ -240,6 +250,39 @@ export const quickReplies = pgTable("quick_replies", {
 }, (t) => [
   uniqueIndex("quick_replies_tenant_shortcut_uq").on(t.tenantId, t.shortcut),
   index("quick_replies_tenant_idx").on(t.tenantId),
+]);
+
+// Regras de automação: quando uma mensagem inbound cumpre o gatilho
+// (palavra-chave ou etiqueta da conversa), aplicam ações como responder,
+// atribuir um responsável, adicionar etiquetas ou pausar a IA.
+export const automationRules = pgTable("automation_rules", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  // keyword | tag
+  triggerType: text("trigger_type").notNull().default("keyword"),
+  // Lista separada por vírgulas (gatilho keyword).
+  keywords: text("keywords").notNull().default(""),
+  // Etiqueta da conversa (gatilho tag).
+  tag: text("tag"),
+  // Ações (todas opcionais, mas pelo menos uma tem de estar preenchida).
+  replyBody: text("reply_body"),
+  assignUserId: uuid("assign_user_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  addTags: jsonb("add_tags").$type<string[]>().notNull().default([]),
+  // Não deixa a IA responder a esta mensagem (a equipa assume).
+  pauseAi: boolean("pause_ai").notNull().default(false),
+  // Regras com prioridade maior são avaliadas primeiro.
+  priority: integer("priority").notNull().default(0),
+  // Tempo mínimo entre execuções da regra na mesma conversa.
+  cooldownMinutes: integer("cooldown_minutes").notNull().default(0),
+  ...timestamps,
+}, (t) => [
+  index("automation_rules_tenant_idx").on(t.tenantId, t.priority),
 ]);
 
 export const agents = pgTable("agents", {

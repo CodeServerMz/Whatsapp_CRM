@@ -78,6 +78,13 @@
       "when": 1796988496181,
       "tag": "0010_dry_imperial_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797110801499,
+      "tag": "0011_strange_masque",
+      "breakpoints": true
     }
   ]
 }

@@ -125,6 +125,31 @@ export interface QuickReply {
 /**
  * Item da fila de aprovação: rascunho da IA ou mensagem que falhou ao enviar.
  */
+export interface BusinessHoursDay {
+  enabled: boolean;
+  start: string;
+  end: string;
+}
+
+export type BusinessHours = Record<string, BusinessHoursDay>;
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  triggerType: "keyword" | "tag";
+  keywords: string;
+  tag: string | null;
+  replyBody: string | null;
+  assignUserId: string | null;
+  addTags: string[];
+  pauseAi: boolean;
+  priority: number;
+  cooldownMinutes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface QueueItem {
   id: string;
   conversationId: string;

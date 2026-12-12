@@ -114,6 +114,67 @@ export const quickReplyUpdateSchema = z
     message: "Nada para atualizar",
   });
 
+const hourValue = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Usa o formato HH:MM");
+
+export const businessHoursDaySchema = z.object({
+  enabled: z.boolean(),
+  start: hourValue,
+  end: hourValue,
+});
+
+// Chaves "0" (domingo) a "6" (sábado).
+export const businessHoursSchema = z.record(
+  z.string().regex(/^[0-6]$/),
+  businessHoursDaySchema,
+);
+
+export const AUTOMATION_TRIGGER_TYPES = ["keyword", "tag"] as const;
+const automationTag = z.string().trim().min(1).max(32);
+
+export const automationRuleCreateSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120),
+    enabled: z.boolean().optional(),
+    triggerType: z.enum(AUTOMATION_TRIGGER_TYPES),
+    keywords: z.string().trim().max(1000).optional(),
+    tag: automationTag.nullable().optional(),
+    replyBody: z.string().trim().max(4000).nullable().optional(),
+    assignUserId: id.nullable().optional(),
+    addTags: z.array(automationTag).max(12).optional(),
+    pauseAi: z.boolean().optional(),
+    priority: z.number().int().min(0).max(1000).optional(),
+    cooldownMinutes: z.number().int().min(0).max(10080).optional(),
+  })
+  .refine(
+    (value) =>
+      value.triggerType !== "tag" || (value.tag ?? "").trim().length > 0,
+    { message: "Escolhe a etiqueta que ativa a regra", path: ["tag"] },
+  )
+  .refine(
+    (value) => value.triggerType !== "keyword" || (value.keywords ?? "").trim().length > 0,
+    { message: "Indica pelo menos uma palavra-chave", path: ["keywords"] },
+  );
+
+export const automationRuleUpdateSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120).optional(),
+    enabled: z.boolean().optional(),
+    triggerType: z.enum(AUTOMATION_TRIGGER_TYPES).optional(),
+    keywords: z.string().trim().max(1000).optional(),
+    tag: automationTag.nullable().optional(),
+    replyBody: z.string().trim().max(4000).nullable().optional(),
+    assignUserId: id.nullable().optional(),
+    addTags: z.array(automationTag).max(12).optional(),
+    pauseAi: z.boolean().optional(),
+    priority: z.number().int().min(0).max(1000).optional(),
+    cooldownMinutes: z.number().int().min(0).max(10080).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Nada para atualizar",
+  });
+
 export const messageUpdateSchema = z.object({
   body: z.string().min(1).max(4096),
 });
@@ -311,6 +372,16 @@ export const tenantSettingsSchema = z.object({
   escalationSlaMinutes: z.number().int().min(1).max(1440).optional(),
   escalationSecondAfterMinutes: z.number().int().min(1).max(2880).optional(),
   escalationSecondUserId: id.nullable().optional(),
+  // Horário de atendimento: resposta automática fora de horas.
+  businessHoursEnabled: z.boolean().optional(),
+  businessHours: businessHoursSchema.optional(),
+  outsideHoursMessage: z.string().trim().max(2000).optional(),
+  outsideHoursCooldownMinutes: z.number().int().min(0).max(1440).optional(),
+  // Follow-up automático de conversas sem resposta do cliente.
+  followUpEnabled: z.boolean().optional(),
+  followUpAfterMinutes: z.number().int().min(5).max(20160).optional(),
+  followUpMessage: z.string().trim().max(2000).optional(),
+  followUpMax: z.number().int().min(1).max(5).optional(),
 });
 
 export type LoginInput = z.infer<typeof loginSchema>;

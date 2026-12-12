@@ -360,6 +360,9 @@ async function handleInboundMessage(
         lastMessagePreview: preview,
         unreadCount: sql`${conversations.unreadCount} + 1`,
         status: sql`CASE WHEN ${conversations.status} = 'closed' THEN 'open' ELSE ${conversations.status} END`,
+        // O cliente voltou a falar: reinicia o ciclo de follow-up automático.
+        followUpCount: 0,
+        followUpSentAt: null,
         updatedAt: receivedAt,
       },
     })

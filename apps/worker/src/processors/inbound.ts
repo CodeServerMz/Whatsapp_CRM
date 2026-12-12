@@ -2,6 +2,7 @@ import {
   agentKnowledgeBases,
   agentPlaybooks,
   agents,
+  automationRules,
   contacts,
   conversations,
   db,
@@ -16,12 +17,24 @@ import {
   retrieveLearningExamples,
 } from "@codezap/ai";
 import type { RagSource } from "@codezap/shared";
-import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  sql,
+} from "drizzle-orm";
 import { enqueue, QUEUE_NAMES } from "../lib/queue.js";
 import type { EscalationJob } from "./escalation.js";
 import { publishEvent } from "../lib/realtime.js";
 import { downloadInboundMedia } from "../lib/media.js";
 import { runPlaybookTurn } from "./playbook-engine.js";
+import { isWithinBusinessHours } from "../lib/business-hours.js";
+import { sendAutoMessage } from "../lib/auto-message.js";
 
 interface InboundJob {
   messageId: string;
@@ -240,6 +253,30 @@ async function handleInboundBatch(
     return;
   }
   if (contact.optOut) return;
+
+  const settings = (tenant.settings ?? {}) as Record<string, unknown>;
+
+  // 1) Regras de automação (palavra-chave/etiqueta): podem responder,
+  //    atribuir, etiquetar ou pausar a IA antes de qualquer resposta gerada.
+  const handledByAutomation = await runAutomationRules({
+    tenantId,
+    conversation,
+    contact,
+    message: buildBatchedInboundMessage(batch),
+  });
+  if (handledByAutomation) return;
+
+  // 2) Fora do horário de atendimento: envia o aviso configurado (respeitando
+  //    o intervalo mínimo por conversa) e não deixa a IA responder.
+  if (!isWithinBusinessHours(settings)) {
+    await replyOutsideHours({
+      tenantId,
+      conversation,
+      contact,
+      settings,
+    });
+    return;
+  }
 
   const [agent] = await db
     .select()
@@ -509,6 +546,194 @@ async function markPending(
     jobId: `escalation-${conversationId}-${reason}-${extra?.messageId ?? "na"}`,
   }).catch((err) => {
     console.warn("[inbound] Falha ao enfileirar escalação:", (err as Error).message);
+  });
+}
+
+interface AutomationContext {
+  tenantId: string;
+  conversation: typeof conversations.$inferSelect;
+  contact: typeof contacts.$inferSelect;
+  message: string;
+}
+
+export function matchesAutomationRule(
+  rule: Pick<
+    typeof automationRules.$inferSelect,
+    "triggerType" | "keywords" | "tag"
+  >,
+  messageLower: string,
+  conversationTags: Set<string>,
+): boolean {
+  if (rule.triggerType === "keyword") {
+    const keywords = rule.keywords
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (keywords.length === 0) return false;
+    const normalized = messageLower.toLowerCase();
+    return keywords.some((keyword) => normalized.includes(keyword));
+  }
+  if (rule.triggerType === "tag") {
+    return !!rule.tag && conversationTags.has(rule.tag.toLowerCase());
+  }
+  return false;
+}
+
+/**
+ * Avalia as regras ativas por prioridade e aplica as ações combinadas.
+ * Devolve `true` quando a IA deve parar (resposta enviada ou regra que a pausa).
+ */
+async function runAutomationRules(
+  context: AutomationContext,
+): Promise<boolean> {
+  const rules = await db
+    .select()
+    .from(automationRules)
+    .where(
+      and(
+        eq(automationRules.tenantId, context.tenantId),
+        eq(automationRules.enabled, true),
+      ),
+    )
+    .orderBy(desc(automationRules.priority), asc(automationRules.createdAt));
+
+  if (rules.length === 0) return false;
+
+  const messageLower = context.message.toLowerCase();
+  const currentTags = context.conversation.tags ?? [];
+  const tagKeys = new Set(currentTags.map((tag) => tag.toLowerCase()));
+  const state = { ...(context.conversation.automationState ?? {}) };
+  const now = new Date();
+  const nowMs = now.getTime();
+
+  const matched = rules.filter((rule) => {
+    if (!matchesAutomationRule(rule, messageLower, tagKeys)) return false;
+    const lastRun = state[rule.id];
+    if (rule.cooldownMinutes > 0 && lastRun) {
+      const lastMs = Date.parse(lastRun);
+      if (Number.isFinite(lastMs) && nowMs - lastMs < rule.cooldownMinutes * 60_000) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (matched.length === 0) return false;
+
+  let replyBody: string | null = null;
+  let replyRule: (typeof matched)[number] | null = null;
+  let pauseAi = false;
+  let assignedUserId = context.conversation.assignedUserId;
+  let assignChanged = false;
+  const nextTags = [...currentTags];
+  const nextTagKeys = new Set(tagKeys);
+
+  for (const rule of matched) {
+    state[rule.id] = now.toISOString();
+
+    if (rule.replyBody?.trim() && !replyBody) {
+      replyBody = rule.replyBody.trim();
+      replyRule = rule;
+    }
+    if (rule.assignUserId) {
+      assignedUserId = rule.assignUserId;
+      assignChanged = true;
+    }
+    for (const rawTag of rule.addTags ?? []) {
+      const tag = rawTag.trim();
+      if (!tag) continue;
+      const key = tag.toLowerCase();
+      if (nextTagKeys.has(key) || nextTags.length >= 12) continue;
+      nextTagKeys.add(key);
+      nextTags.push(tag);
+    }
+    if (rule.pauseAi) pauseAi = true;
+  }
+
+  const [updated] = await db
+    .update(conversations)
+    .set({
+      automationState: state,
+      ...(assignChanged ? { assignedUserId } : {}),
+      tags: nextTags,
+      updatedAt: now,
+    })
+    .where(eq(conversations.id, context.conversation.id))
+    .returning();
+
+  if (assignChanged || nextTags.length !== currentTags.length) {
+    await publishEvent(context.tenantId, "conversation.updated", {
+      conversation: updated,
+    });
+  }
+
+  if (replyBody && replyRule) {
+    await sendAutoMessage({
+      tenantId: context.tenantId,
+      conversation: updated ?? context.conversation,
+      contact: context.contact,
+      body: replyBody,
+      metadata: {
+        type: "automation",
+        automationRuleId: replyRule.id,
+        automationRuleName: replyRule.name,
+        triggerType: replyRule.triggerType,
+      },
+    });
+    return true;
+  }
+
+  return pauseAi;
+}
+
+/**
+ * Envia o aviso de fora de horas, no máximo uma vez por conversa dentro do
+ * intervalo configurado. A IA não responde fora do horário de atendimento.
+ */
+async function replyOutsideHours(input: {
+  tenantId: string;
+  conversation: typeof conversations.$inferSelect;
+  contact: typeof contacts.$inferSelect;
+  settings: Record<string, unknown>;
+}): Promise<void> {
+  const message =
+    typeof input.settings.outsideHoursMessage === "string"
+      ? input.settings.outsideHoursMessage.trim()
+      : "";
+  if (!message) return;
+
+  const rawCooldown = Number(input.settings.outsideHoursCooldownMinutes);
+  const cooldownMinutes =
+    Number.isFinite(rawCooldown) && rawCooldown >= 0 ? rawCooldown : 120;
+  const state = { ...(input.conversation.automationState ?? {}) };
+  const lastRun = state.__outside_hours;
+  const now = new Date();
+  if (lastRun) {
+    const lastMs = Date.parse(lastRun);
+    if (
+      Number.isFinite(lastMs) &&
+      now.getTime() - lastMs < cooldownMinutes * 60_000
+    ) {
+      return;
+    }
+  }
+
+  state.__outside_hours = now.toISOString();
+  const [updated] = await db
+    .update(conversations)
+    .set({ automationState: state, updatedAt: now })
+    .where(eq(conversations.id, input.conversation.id))
+    .returning();
+
+  await sendAutoMessage({
+    tenantId: input.tenantId,
+    conversation: updated ?? input.conversation,
+    contact: input.contact,
+    body: message,
+    metadata: {
+      type: "outside_hours",
+      cooldownMinutes,
+    },
   });
 }
 
