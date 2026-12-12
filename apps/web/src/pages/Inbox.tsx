@@ -12,28 +12,37 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  StickyNote,
+  Tag,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   User,
   UserRound,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
 import type {
   ConversationDetail,
   ConversationListItem,
+  ConversationNote,
   Message,
   Paginated,
   QueueItem,
+  QuickReply,
+  User as AppUser,
 } from "../lib/types";
 import {
   Badge,
   Button,
   EmptyState,
   ErrorMessage,
+  Field,
   Input,
   Loading,
   Modal,
+  Select,
   Spinner,
   Textarea,
 } from "../components/ui";
@@ -50,6 +59,7 @@ import {
   relativeTime,
 } from "../lib/utils";
 import { useEventStream } from "../hooks/useEventStream";
+import { useAuth } from "../contexts/AuthContext";
 
 const filters = [
   { key: "", label: "Todas" },
@@ -60,6 +70,7 @@ const filters = [
 ];
 
 export default function Inbox() {
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedId = searchParams.get("c");
 
@@ -89,6 +100,24 @@ export default function Inbox() {
   const [feedbackNotes, setFeedbackNotes] = useState("");
   const [feedbackSaving, setFeedbackSaving] = useState(false);
   const [feedbackDone, setFeedbackDone] = useState<Set<string>>(new Set());
+  const [notes, setNotes] = useState<ConversationNote[]>([]);
+  const [team, setTeam] = useState<AppUser[]>([]);
+  const [quickReplies, setQuickReplies] = useState<QuickReply[]>([]);
+  const [quickSearch, setQuickSearch] = useState("");
+  const [quickPickerOpen, setQuickPickerOpen] = useState(false);
+  const [quickManagerOpen, setQuickManagerOpen] = useState(false);
+  const [savingQuick, setSavingQuick] = useState(false);
+  const [quickBusy, setQuickBusy] = useState<string | null>(null);
+  const [quickForm, setQuickForm] = useState<{
+    id?: string;
+    shortcut: string;
+    title: string;
+    body: string;
+  }>({ shortcut: "", title: "", body: "" });
+  const [noteMode, setNoteMode] = useState(false);
+  const [tagInput, setTagInput] = useState("");
+  const [tagBusy, setTagBusy] = useState(false);
+  const [assigning, setAssigning] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,15 +159,35 @@ export default function Inbox() {
     }
   }, []);
 
+  const loadQuickReplies = useCallback(async () => {
+    try {
+      const rows = await api.get<QuickReply[]>("/quick-replies");
+      setQuickReplies(rows);
+    } catch {
+      // As respostas rápidas são um extra; não bloqueiam a inbox.
+    }
+  }, []);
+
+  const loadTeam = useCallback(async () => {
+    try {
+      const rows = await api.get<AppUser[]>("/users");
+      setTeam(rows.filter((member) => member.status === "active"));
+    } catch {
+      // Sem equipa, a atribuição fica indisponível mas a inbox funciona.
+    }
+  }, []);
+
   const loadConversation = useCallback(async (id: string) => {
     setLoadingMessages(true);
     try {
-      const [conversationData, messageData] = await Promise.all([
+      const [conversationData, messageData, noteData] = await Promise.all([
         api.get<ConversationDetail>(`/conversations/${id}`),
         api.get<Message[]>(`/conversations/${id}/messages?limit=200`),
+        api.get<ConversationNote[]>(`/conversations/${id}/notes`),
       ]);
       setDetail(conversationData);
       setMessages(messageData);
+      setNotes(noteData);
       await api.post(`/conversations/${id}/read`).catch(() => undefined);
       setConversations((current) =>
         current.map((item) =>
@@ -162,9 +211,17 @@ export default function Inbox() {
   }, [loadQueue]);
 
   useEffect(() => {
+    void loadTeam();
+    void loadQuickReplies();
+  }, [loadTeam, loadQuickReplies]);
+
+  useEffect(() => {
+    setNoteMode(false);
+    setTagInput("");
     if (!selectedId) {
       setDetail(null);
       setMessages([]);
+      setNotes([]);
       return;
     }
     void loadConversation(selectedId);
@@ -178,7 +235,7 @@ export default function Inbox() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+  }, [messages.length, notes.length]);
 
   const selectConversation = (id: string) => {
     setSearchParams({ c: id });
@@ -209,6 +266,25 @@ export default function Inbox() {
         void loadConversations();
         void loadQueue();
       },
+      "note.created": (data: {
+        note: ConversationNote;
+        conversationId: string;
+      }) => {
+        if (data?.conversationId === selectedId) {
+          setNotes((current) =>
+            current.some((item) => item.id === data.note.id)
+              ? current
+              : [...current, data.note],
+          );
+        }
+      },
+      "note.deleted": (data: { noteId: string; conversationId: string }) => {
+        if (data?.conversationId === selectedId) {
+          setNotes((current) =>
+            current.filter((item) => item.id !== data.noteId),
+          );
+        }
+      },
       "conversation.updated": (data: { conversation: any }) => {
         if (data?.conversation?.id === selectedId) {
           setDetail((current) =>
@@ -235,13 +311,48 @@ export default function Inbox() {
     true,
   );
 
+  const resolveQuickReply = (value: string) => {
+    const match = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(value.trim());
+    if (!match) return value;
+    const reply = quickReplies.find(
+      (item) => item.shortcut === match[1].toLowerCase(),
+    );
+    if (!reply) return value;
+    return match[2] ? `${reply.body}\n${match[2]}` : reply.body;
+  };
+
+  const handleAddNote = async () => {
+    if (!selectedId || !composer.trim()) return;
+    setSending(true);
+    try {
+      const note = await api.post<ConversationNote>(
+        `/conversations/${selectedId}/notes`,
+        { body: composer.trim() },
+      );
+      setNotes((current) =>
+        current.some((item) => item.id === note.id)
+          ? current
+          : [...current, note],
+      );
+      setComposer("");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleSend = async () => {
     if (!selectedId || !composer.trim()) return;
+    if (noteMode) {
+      await handleAddNote();
+      return;
+    }
     setSending(true);
     try {
       const message = await api.post<Message>(
         `/conversations/${selectedId}/messages`,
-        { body: composer.trim() },
+        { body: resolveQuickReply(composer.trim()) },
       );
       setMessages((current) => [...current, message]);
       setComposer("");
@@ -390,6 +501,154 @@ export default function Inbox() {
     }
   };
 
+  const assignConversation = async (userId: string) => {
+    if (!detail) return;
+    setAssigning(true);
+    try {
+      const updated = await api.patch<any>(
+        `/conversations/${detail.conversation.id}`,
+        { assignedUserId: userId || null },
+      );
+      setDetail((current) =>
+        current
+          ? {
+              ...current,
+              conversation: {
+                ...current.conversation,
+                assignedUserId: updated.assignedUserId ?? null,
+              },
+              assignedName: userId
+                ? (team.find((member) => member.id === userId)?.name ?? null)
+                : null,
+            }
+          : current,
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setAssigning(false);
+    }
+  };
+
+  const saveTags = async (tags: string[]) => {
+    if (!detail) return;
+    setTagBusy(true);
+    try {
+      const updated = await api.put<any>(
+        `/conversations/${detail.conversation.id}/tags`,
+        { tags },
+      );
+      setDetail((current) =>
+        current
+          ? {
+              ...current,
+              conversation: {
+                ...current.conversation,
+                tags: updated.tags ?? [],
+              },
+            }
+          : current,
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setTagBusy(false);
+    }
+  };
+
+  const addTag = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!detail) return;
+    const tag = tagInput.trim();
+    if (!tag) return;
+    const existing = detail.conversation.tags ?? [];
+    if (existing.some((item) => item.toLowerCase() === tag.toLowerCase())) {
+      setTagInput("");
+      return;
+    }
+    await saveTags([...existing, tag]);
+    setTagInput("");
+  };
+
+  const removeTag = (tag: string) => {
+    if (!detail) return;
+    void saveTags(
+      (detail.conversation.tags ?? []).filter((item) => item !== tag),
+    );
+  };
+
+  const insertQuickReply = (reply: QuickReply) => {
+    setComposer((current) =>
+      current.trim() ? `${current.trimEnd()}\n${reply.body}` : reply.body,
+    );
+    setQuickPickerOpen(false);
+    setQuickSearch("");
+  };
+
+  const openQuickManager = (reply?: QuickReply) => {
+    setQuickForm(
+      reply
+        ? {
+            id: reply.id,
+            shortcut: reply.shortcut,
+            title: reply.title,
+            body: reply.body,
+          }
+        : { shortcut: "", title: "", body: "" },
+    );
+    setQuickManagerOpen(true);
+  };
+
+  const saveQuickReply = async () => {
+    if (!quickForm.title.trim() || !quickForm.body.trim()) return;
+    setSavingQuick(true);
+    setError("");
+    try {
+      const payload = {
+        shortcut: quickForm.shortcut.trim() || undefined,
+        title: quickForm.title.trim(),
+        body: quickForm.body.trim(),
+      };
+      if (quickForm.id) {
+        await api.patch(`/quick-replies/${quickForm.id}`, payload);
+      } else {
+        await api.post("/quick-replies", payload);
+      }
+      setQuickForm({ shortcut: "", title: "", body: "" });
+      await loadQuickReplies();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSavingQuick(false);
+    }
+  };
+
+  const deleteQuickReply = async (reply: QuickReply) => {
+    if (!window.confirm(`Eliminar a resposta rápida "${reply.title}"?`)) return;
+    setQuickBusy(reply.id);
+    try {
+      await api.delete(`/quick-replies/${reply.id}`);
+      if (quickForm.id === reply.id) {
+        setQuickForm({ shortcut: "", title: "", body: "" });
+      }
+      await loadQuickReplies();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setQuickBusy(null);
+    }
+  };
+
+  const deleteNote = async (note: ConversationNote) => {
+    if (!selectedId) return;
+    try {
+      await api.delete(`/conversations/${selectedId}/notes/${note.id}`);
+      setNotes((current) => current.filter((item) => item.id !== note.id));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   const escalate = async () => {
     if (!detail) return;
     setEscalating(true);
@@ -460,16 +719,58 @@ export default function Inbox() {
     }
   };
 
+  const filteredQuickReplies = useMemo(() => {
+    const term = quickSearch.trim().toLowerCase();
+    if (!term) return quickReplies;
+    return quickReplies.filter((reply) =>
+      `${reply.shortcut} ${reply.title} ${reply.body}`
+        .toLowerCase()
+        .includes(term),
+    );
+  }, [quickReplies, quickSearch]);
+
   const grouped = useMemo(() => {
-    const groups: { date: string; items: Message[] }[] = [];
-    for (const message of messages) {
-      const date = formatDate(message.createdAt);
+    type Entry =
+      | {
+          kind: "message";
+          id: string;
+          createdAt: string;
+          message: Message;
+        }
+      | {
+          kind: "note";
+          id: string;
+          createdAt: string;
+          note: ConversationNote;
+        };
+
+    const entries: Entry[] = [
+      ...messages.map((message) => ({
+        kind: "message" as const,
+        id: message.id,
+        createdAt: message.createdAt,
+        message,
+      })),
+      ...notes.map((note) => ({
+        kind: "note" as const,
+        id: `note-${note.id}`,
+        createdAt: note.createdAt,
+        note,
+      })),
+    ].sort(
+      (a, b) =>
+        new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
+
+    const groups: { date: string; items: Entry[] }[] = [];
+    for (const entry of entries) {
+      const date = formatDate(entry.createdAt);
       const last = groups[groups.length - 1];
-      if (last && last.date === date) last.items.push(message);
-      else groups.push({ date, items: [message] });
+      if (last && last.date === date) last.items.push(entry);
+      else groups.push({ date, items: [entry] });
     }
     return groups;
-  }, [messages]);
+  }, [messages, notes]);
 
   const headerName = detail
     ? contactName({
@@ -628,6 +929,14 @@ export default function Inbox() {
                         <Hand className="h-3 w-3" /> Humano
                       </Badge>
                     )}
+                    {conversation.assignedName && (
+                      <span className="flex min-w-0 items-center gap-1 text-[11px] text-slate-400">
+                        <UserRound className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {conversation.assignedName}
+                        </span>
+                      </span>
+                    )}
                   </div>
                 </div>
               </button>
@@ -652,7 +961,7 @@ export default function Inbox() {
           </div>
         ) : (
           <>
-            <div className="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-4 py-3">
               <button
                 onClick={() => setSearchParams({})}
                 className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden"
@@ -674,7 +983,23 @@ export default function Inbox() {
                   {detail.contact.optOut ? "opt-out" : "ativo"}
                 </p>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <Select
+                  value={detail.conversation.assignedUserId ?? ""}
+                  onChange={(event) =>
+                    void assignConversation(event.target.value)
+                  }
+                  disabled={assigning}
+                  title="Atribuir responsável"
+                  className="h-8 w-40 py-0 text-xs"
+                >
+                  <option value="">Sem responsável</option>
+                  {team.map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.name}
+                    </option>
+                  ))}
+                </Select>
                 <Button
                   size="sm"
                   variant={detail.conversation.aiEnabled ? "secondary" : "success"}
@@ -713,6 +1038,41 @@ export default function Inbox() {
                   Escalar
                 </Button>
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-white px-4 py-2">
+              <Tag className="h-3.5 w-3.5 text-slate-400" />
+              {(detail.conversation.tags ?? []).map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700"
+                >
+                  {tag}
+                  <button
+                    type="button"
+                    onClick={() => removeTag(tag)}
+                    disabled={tagBusy}
+                    className="rounded-full p-0.5 hover:bg-sky-100 disabled:opacity-50"
+                    title="Remover etiqueta"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+              <form onSubmit={(event) => void addTag(event)}>
+                <Input
+                  value={tagInput}
+                  onChange={(event) => setTagInput(event.target.value)}
+                  placeholder="+ etiqueta"
+                  disabled={tagBusy}
+                  className="h-7 w-28 px-2 py-0 text-xs"
+                />
+              </form>
+              {detail.assignedName && (
+                <span className="ml-auto text-[11px] text-slate-500">
+                  Responsável: {detail.assignedName}
+                </span>
+              )}
             </div>
 
             {error && (
@@ -813,25 +1173,40 @@ export default function Inbox() {
                           {group.date}
                         </span>
                       </div>
-                      {group.items.map((message) => (
-                        <MessageBubble
-                          key={message.id}
-                          message={message}
-                          editing={editingId === message.id}
-                          editBody={editBody}
-                          setEditBody={setEditBody}
-                          onEdit={() => {
-                            setEditingId(message.id);
-                            setEditBody(message.body);
-                          }}
-                          onCancelEdit={() => setEditingId(null)}
-                          onSaveEdit={() => void saveEdit(message)}
-                          onApprove={() => void approve(message)}
-                          onReject={() => void reject(message)}
-                          onFeedback={(rating) => openFeedback(message, rating)}
-                          feedbackDone={feedbackDone.has(message.id)}
-                        />
-                      ))}
+                      {group.items.map((entry) =>
+                        entry.kind === "note" ? (
+                          <NoteBubble
+                            key={entry.id}
+                            note={entry.note}
+                            canDelete={
+                              user?.role === "owner" ||
+                              user?.role === "admin" ||
+                              entry.note.authorUserId === user?.id
+                            }
+                            onDelete={() => void deleteNote(entry.note)}
+                          />
+                        ) : (
+                          <MessageBubble
+                            key={entry.id}
+                            message={entry.message}
+                            editing={editingId === entry.message.id}
+                            editBody={editBody}
+                            setEditBody={setEditBody}
+                            onEdit={() => {
+                              setEditingId(entry.message.id);
+                              setEditBody(entry.message.body);
+                            }}
+                            onCancelEdit={() => setEditingId(null)}
+                            onSaveEdit={() => void saveEdit(entry.message)}
+                            onApprove={() => void approve(entry.message)}
+                            onReject={() => void reject(entry.message)}
+                            onFeedback={(rating) =>
+                              openFeedback(entry.message, rating)
+                            }
+                            feedbackDone={feedbackDone.has(entry.message.id)}
+                          />
+                        ),
+                      )}
                     </div>
                   ))}
                   <div ref={bottomRef} />
@@ -840,6 +1215,43 @@ export default function Inbox() {
             </div>
 
             <div className="border-t border-slate-200 bg-white p-3">
+              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setQuickPickerOpen(true)}
+                  title="Inserir uma resposta rápida"
+                >
+                  <Zap className="h-3.5 w-3.5" /> Respostas rápidas
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openQuickManager()}
+                  title="Gerir respostas rápidas"
+                >
+                  <Pencil className="h-3.5 w-3.5" /> Gerir
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setNoteMode((current) => !current)}
+                  className={
+                    noteMode
+                      ? "border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                      : undefined
+                  }
+                  title="Alternar entre mensagem ao cliente e nota interna"
+                >
+                  <StickyNote className="h-3.5 w-3.5" />
+                  {noteMode ? "Nota interna" : "Modo nota"}
+                </Button>
+                {noteMode && (
+                  <Badge tone="yellow">
+                    <StickyNote className="h-3 w-3" /> Só a equipa vê
+                  </Badge>
+                )}
+              </div>
               <div className="flex items-end gap-2">
                 <Textarea
                   value={composer}
@@ -850,22 +1262,234 @@ export default function Inbox() {
                       void handleSend();
                     }
                   }}
-                  placeholder="Escreve uma mensagem... (Enter envia, Shift+Enter nova linha)"
-                  className="min-h-[44px] max-h-40"
+                  placeholder={
+                    noteMode
+                      ? "Nota interna (não é enviada ao cliente)..."
+                      : "Escreve uma mensagem... (Enter envia, Shift+Enter nova linha)"
+                  }
+                  className={cn(
+                    "min-h-[44px] max-h-40",
+                    noteMode && "border-amber-300 bg-amber-50",
+                  )}
                   rows={2}
                 />
                 <Button
                   onClick={() => void handleSend()}
                   disabled={sending || !composer.trim()}
-                  className="h-11"
+                  variant={noteMode ? "secondary" : "primary"}
+                  className={cn(
+                    "h-11",
+                    noteMode &&
+                      "border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200",
+                  )}
+                  title={noteMode ? "Guardar nota interna" : "Enviar mensagem"}
                 >
-                  {sending ? <Spinner className="h-4 w-4 border-white/40 border-t-white" /> : <Send className="h-4 w-4" />}
+                  {sending ? (
+                    <Spinner className="h-4 w-4" />
+                  ) : noteMode ? (
+                    <StickyNote className="h-4 w-4" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
                 </Button>
               </div>
             </div>
           </>
         )}
       </div>
+
+      <Modal
+        open={quickPickerOpen}
+        onClose={() => {
+          setQuickPickerOpen(false);
+          setQuickSearch("");
+        }}
+        title="Respostas rápidas"
+        description="Clica para inserir no campo de mensagem. Também podes escrever /atalho e enviar."
+        size="lg"
+        footer={
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setQuickPickerOpen(false);
+              setQuickSearch("");
+              openQuickManager();
+            }}
+          >
+            <Pencil className="h-4 w-4" /> Gerir respostas
+          </Button>
+        }
+      >
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <Input
+              value={quickSearch}
+              onChange={(event) => setQuickSearch(event.target.value)}
+              placeholder="Procurar por atalho, título ou texto..."
+              className="pl-9"
+            />
+          </div>
+          {filteredQuickReplies.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-400">
+              Sem respostas rápidas. Cria uma em «Gerir respostas».
+            </p>
+          ) : (
+            <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+              {filteredQuickReplies.map((reply) => (
+                <button
+                  key={reply.id}
+                  type="button"
+                  onClick={() => insertQuickReply(reply)}
+                  className="w-full px-3 py-2 text-left transition hover:bg-slate-50"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="blue">/{reply.shortcut}</Badge>
+                    <span className="text-sm font-medium text-slate-800">
+                      {reply.title}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs text-slate-500">
+                    {reply.body}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={quickManagerOpen}
+        onClose={() => {
+          setQuickManagerOpen(false);
+          setQuickForm({ shortcut: "", title: "", body: "" });
+        }}
+        title="Gerir respostas rápidas"
+        description="Textos reutilizáveis para responder mais depressa, sem perder o tom da marca."
+        size="lg"
+      >
+        <div className="space-y-4">
+          <div className="space-y-3 rounded-lg border border-slate-200 p-3">
+            <p className="text-sm font-medium text-slate-800">
+              {quickForm.id ? "Editar resposta" : "Nova resposta"}
+            </p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Título">
+                <Input
+                  value={quickForm.title}
+                  onChange={(event) =>
+                    setQuickForm((current) => ({
+                      ...current,
+                      title: event.target.value,
+                    }))
+                  }
+                  placeholder="Horário de atendimento"
+                />
+              </Field>
+              <Field label="Atalho (opcional)" hint="Ex.: preco, horario">
+                <Input
+                  value={quickForm.shortcut}
+                  onChange={(event) =>
+                    setQuickForm((current) => ({
+                      ...current,
+                      shortcut: event.target.value,
+                    }))
+                  }
+                  placeholder="horario"
+                />
+              </Field>
+            </div>
+            <Field label="Mensagem">
+              <Textarea
+                rows={4}
+                value={quickForm.body}
+                onChange={(event) =>
+                  setQuickForm((current) => ({
+                    ...current,
+                    body: event.target.value,
+                  }))
+                }
+                placeholder="Atendemos de segunda a sexta, das 8h às 17h."
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              {quickForm.id && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setQuickForm({ shortcut: "", title: "", body: "" })
+                  }
+                >
+                  Cancelar edição
+                </Button>
+              )}
+              <Button
+                size="sm"
+                onClick={() => void saveQuickReply()}
+                disabled={
+                  savingQuick ||
+                  !quickForm.title.trim() ||
+                  !quickForm.body.trim()
+                }
+              >
+                {savingQuick && <Spinner className="h-4 w-4" />}
+                {quickForm.id ? "Guardar" : "Adicionar"}
+              </Button>
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 text-sm font-medium text-slate-800">
+              Existentes ({quickReplies.length})
+            </p>
+            {quickReplies.length === 0 ? (
+              <p className="py-4 text-center text-sm text-slate-400">
+                Ainda não há respostas rápidas.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {quickReplies.map((reply) => (
+                  <div
+                    key={reply.id}
+                    className="flex items-start gap-2 px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="blue">/{reply.shortcut}</Badge>
+                        <span className="text-sm font-medium text-slate-800">
+                          {reply.title}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">
+                        {reply.body}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      title="Editar"
+                      onClick={() => openQuickManager(reply)}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      title="Eliminar"
+                      disabled={quickBusy === reply.id}
+                      onClick={() => void deleteQuickReply(reply)}
+                    >
+                      <Trash2 className="h-4 w-4 text-red-500" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         open={!!feedbackTarget}
@@ -936,6 +1560,40 @@ export default function Inbox() {
           </div>
         </div>
       </Modal>
+    </div>
+  );
+}
+
+function NoteBubble({
+  note,
+  canDelete,
+  onDelete,
+}: {
+  note: ConversationNote;
+  canDelete: boolean;
+  onDelete: () => void;
+}) {
+  return (
+    <div className="flex justify-center">
+      <div className="w-full max-w-[85%] rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 shadow-sm sm:max-w-[70%]">
+        <div className="mb-1 flex items-center gap-2 text-[10px] uppercase tracking-wide text-amber-600">
+          <StickyNote className="h-3 w-3" />
+          <span>Nota interna</span>
+          <span>{note.authorName ?? "Equipa"}</span>
+          <span>{formatTime(note.createdAt)}</span>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={onDelete}
+              className="ml-auto rounded p-0.5 hover:bg-amber-100"
+              title="Eliminar nota"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+        <p className="whitespace-pre-wrap break-words">{note.body}</p>
+      </div>
     </div>
   );
 }

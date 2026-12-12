@@ -80,6 +80,40 @@ export const escalateConversationSchema = z.object({
   question: z.string().trim().max(2000).optional().nullable(),
 });
 
+export const conversationTagsSchema = z.object({
+  tags: z
+    .array(z.string().trim().min(1).max(32))
+    .max(12, "Máximo de 12 etiquetas por conversa"),
+});
+
+export const conversationNoteCreateSchema = z.object({
+  body: z.string().trim().min(1).max(4000),
+});
+
+const quickReplyShortcut = z
+  .string()
+  .trim()
+  .min(2)
+  .max(24)
+  .regex(/^[a-zA-Z0-9_-]+$/, "Use apenas letras, números, hífen ou underscore")
+  .transform((value) => value.toLowerCase());
+
+export const quickReplyCreateSchema = z.object({
+  shortcut: quickReplyShortcut.optional(),
+  title: z.string().trim().min(1).max(80),
+  body: z.string().trim().min(1).max(2000),
+});
+
+export const quickReplyUpdateSchema = z
+  .object({
+    shortcut: quickReplyShortcut.optional(),
+    title: z.string().trim().min(1).max(80).optional(),
+    body: z.string().trim().min(1).max(2000).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "Nada para atualizar",
+  });
+
 export const messageUpdateSchema = z.object({
   body: z.string().min(1).max(4096),
 });

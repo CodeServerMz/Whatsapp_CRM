@@ -142,6 +142,7 @@ export const conversations = pgTable("conversations", {
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
   lastMessagePreview: text("last_message_preview"),
   unreadCount: integer("unread_count").notNull().default(0),
+  tags: jsonb("tags").$type<string[]>().notNull().default([]),
   metadata: jsonb("metadata")
     .$type<Record<string, unknown>>()
     .notNull()
@@ -200,6 +201,45 @@ export const messages = pgTable("messages", {
   index("messages_conversation_idx").on(t.conversationId, t.createdAt),
   index("messages_processing_idx").on(t.direction, t.processingAt),
   index("messages_tenant_idx").on(t.tenantId),
+]);
+
+// Notas internas: visíveis apenas para a equipa, nunca enviadas ao cliente.
+export const conversationNotes = pgTable("conversation_notes", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  conversationId: uuid("conversation_id")
+    .notNull()
+    .references(() => conversations.id, { onDelete: "cascade" }),
+  authorUserId: uuid("author_user_id").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  body: text("body").notNull(),
+  ...timestamps,
+}, (t) => [
+  index("conversation_notes_conversation_idx").on(
+    t.conversationId,
+    t.createdAt,
+  ),
+]);
+
+// Respostas rápidas reutilizáveis pela equipa (atalho + texto).
+export const quickReplies = pgTable("quick_replies", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  shortcut: text("shortcut").notNull(),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  createdBy: uuid("created_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
+  ...timestamps,
+}, (t) => [
+  uniqueIndex("quick_replies_tenant_shortcut_uq").on(t.tenantId, t.shortcut),
+  index("quick_replies_tenant_idx").on(t.tenantId),
 ]);
 
 export const agents = pgTable("agents", {

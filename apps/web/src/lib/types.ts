@@ -4,6 +4,7 @@ export interface User {
   name: string;
   email: string;
   role: string;
+  status?: string;
   tenantName: string;
   tenantSlug: string;
 }
@@ -39,6 +40,7 @@ export interface ConversationListItem {
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
   assignedUserId: string | null;
+  tags: string[];
   createdAt: string;
   contactId: string;
   contactName: string | null;
@@ -57,6 +59,7 @@ export interface ConversationDetail {
     unreadCount: number;
     assignedUserId: string | null;
     botPausedUntil: string | null;
+    tags: string[];
     metadata: Record<string, any>;
     createdAt: string;
   };
@@ -97,6 +100,26 @@ export interface Message {
   createdAt: string;
   sentAt: string | null;
   replyToMessageId: string | null;
+}
+
+export interface ConversationNote {
+  id: string;
+  conversationId: string;
+  authorUserId: string | null;
+  authorName: string | null;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QuickReply {
+  id: string;
+  shortcut: string;
+  title: string;
+  body: string;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /**

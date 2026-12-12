@@ -1,9 +1,22 @@
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq, gt, ilike, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  ilike,
+  inArray,
+  isNotNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import {
   agentKnowledgeBases,
   agents,
   contacts,
+  conversationNotes,
   conversations,
   db,
   escalationRequests,
@@ -14,6 +27,8 @@ import {
   whatsappSessions,
 } from "@codezap/database";
 import {
+  conversationNoteCreateSchema,
+  conversationTagsSchema,
   conversationUpdateSchema,
   escalateConversationSchema,
   OPEN_ESCALATION_STATUSES,
@@ -38,6 +53,7 @@ export default async function conversationRoutes(app: FastifyInstance) {
       status?: string;
       q?: string;
       assignedUserId?: string;
+      tag?: string;
       limit?: string;
       offset?: string;
     };
@@ -48,6 +64,11 @@ export default async function conversationRoutes(app: FastifyInstance) {
     if (query.status) filters.push(eq(conversations.status, query.status));
     if (query.assignedUserId) {
       filters.push(eq(conversations.assignedUserId, query.assignedUserId));
+    }
+    if (query.tag?.trim()) {
+      filters.push(
+        sql`${conversations.tags} @> ${JSON.stringify([query.tag.trim()])}::jsonb`,
+      );
     }
     if (query.q) {
       filters.push(
@@ -70,6 +91,7 @@ export default async function conversationRoutes(app: FastifyInstance) {
         lastMessageAt: conversations.lastMessageAt,
         lastMessagePreview: conversations.lastMessagePreview,
         assignedUserId: conversations.assignedUserId,
+        tags: conversations.tags,
         createdAt: conversations.createdAt,
         contactId: contacts.id,
         contactName: contacts.name,
@@ -450,6 +472,158 @@ export default async function conversationRoutes(app: FastifyInstance) {
       .update(conversations)
       .set({ unreadCount: 0, updatedAt: new Date() })
       .where(and(eq(conversations.id, id), eq(conversations.tenantId, tenantId)));
+    return { ok: true };
+  });
+
+  // Etiquetas da conversa (diferentes das tags do contacto): ajudam a
+  // organizar a fila e a filtrar por tema, campanha ou prioridade.
+  app.put("/:id/tags", async (request) => {
+    const tenantId = request.authUser!.tenantId;
+    const { id } = request.params as { id: string };
+    const input = conversationTagsSchema.parse(request.body);
+
+    const [existing] = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        and(eq(conversations.id, id), eq(conversations.tenantId, tenantId)),
+      )
+      .limit(1);
+    if (!existing) throw notFound("Conversa");
+
+    // Normaliza e remove duplicados (sem distinguir maiúsculas/minúsculas).
+    const seen = new Set<string>();
+    const tags: string[] = [];
+    for (const raw of input.tags) {
+      const tag = raw.trim().replace(/\s+/g, " ");
+      const key = tag.toLowerCase();
+      if (!tag || seen.has(key)) continue;
+      seen.add(key);
+      tags.push(tag);
+    }
+
+    const [updated] = await db
+      .update(conversations)
+      .set({ tags, updatedAt: new Date() })
+      .where(eq(conversations.id, id))
+      .returning();
+
+    await publishEvent(tenantId, "conversation.updated", {
+      conversation: updated,
+    });
+    return updated;
+  });
+
+  // Notas internas: ficam ligadas à conversa mas nunca são enviadas ao
+  // cliente nem entram no histórico do WhatsApp.
+  app.get("/:id/notes", async (request) => {
+    const tenantId = request.authUser!.tenantId;
+    const { id } = request.params as { id: string };
+
+    const [conversation] = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        and(eq(conversations.id, id), eq(conversations.tenantId, tenantId)),
+      )
+      .limit(1);
+    if (!conversation) throw notFound("Conversa");
+
+    return db
+      .select({
+        id: conversationNotes.id,
+        conversationId: conversationNotes.conversationId,
+        authorUserId: conversationNotes.authorUserId,
+        authorName: users.name,
+        body: conversationNotes.body,
+        createdAt: conversationNotes.createdAt,
+        updatedAt: conversationNotes.updatedAt,
+      })
+      .from(conversationNotes)
+      .leftJoin(
+        users,
+        and(
+          eq(users.id, conversationNotes.authorUserId),
+          eq(users.tenantId, tenantId),
+        ),
+      )
+      .where(
+        and(
+          eq(conversationNotes.tenantId, tenantId),
+          eq(conversationNotes.conversationId, id),
+        ),
+      )
+      .orderBy(asc(conversationNotes.createdAt));
+  });
+
+  app.post("/:id/notes", async (request, reply) => {
+    const auth = request.authUser!;
+    const { id } = request.params as { id: string };
+    const input = conversationNoteCreateSchema.parse(request.body);
+
+    const [conversation] = await db
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        and(eq(conversations.id, id), eq(conversations.tenantId, auth.tenantId)),
+      )
+      .limit(1);
+    if (!conversation) throw notFound("Conversa");
+
+    const [author] = await db
+      .select({ name: users.name })
+      .from(users)
+      .where(and(eq(users.id, auth.sub), eq(users.tenantId, auth.tenantId)))
+      .limit(1);
+
+    const [note] = await db
+      .insert(conversationNotes)
+      .values({
+        tenantId: auth.tenantId,
+        conversationId: id,
+        authorUserId: auth.sub,
+        body: input.body,
+      })
+      .returning();
+
+    const payload = { ...note, authorName: author?.name ?? null };
+    await publishEvent(auth.tenantId, "note.created", {
+      note: payload,
+      conversationId: id,
+    });
+    return reply.code(201).send(payload);
+  });
+
+  app.delete("/:id/notes/:noteId", async (request) => {
+    const auth = request.authUser!;
+    const { id, noteId } = request.params as { id: string; noteId: string };
+
+    const [note] = await db
+      .select()
+      .from(conversationNotes)
+      .where(
+        and(
+          eq(conversationNotes.id, noteId),
+          eq(conversationNotes.conversationId, id),
+          eq(conversationNotes.tenantId, auth.tenantId),
+        ),
+      )
+      .limit(1);
+    if (!note) throw notFound("Nota");
+
+    const canDelete =
+      note.authorUserId === auth.sub ||
+      auth.role === "owner" ||
+      auth.role === "admin";
+    if (!canDelete) {
+      throw new AppError("Sem permissão para eliminar esta nota", 403);
+    }
+
+    await db.delete(conversationNotes).where(eq(conversationNotes.id, noteId));
+    await publishEvent(auth.tenantId, "note.deleted", {
+      noteId,
+      conversationId: id,
+    });
     return { ok: true };
   });
 

@@ -71,6 +71,13 @@
       "when": 1796907114889,
       "tag": "0009_pretty_omega_red",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796988496181,
+      "tag": "0010_dry_imperial_guard",
+      "breakpoints": true
     }
   ]
 }
