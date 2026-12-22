@@ -1,0 +1,25 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+# Copy root package files (for workspace installation)
+COPY package.json package-lock.json ./
+
+# Install all workspace dependencies (includes all packages)
+RUN npm ci
+
+# Copy the entire project source code
+COPY apps/ ./apps/
+COPY packages/ ./packages/
+COPY .env .env
+COPY turb.json turb.json
+
+# Expose API port
+EXPOSE 3334
+
+# Set Node env
+ENV NODE_ENV=production
+
+# Start the API using tsx (no build step needed)
+# This runs from root using --workspace flag
+CMD ["npm", "run", "start", "--workspace", "@codezap/api"]

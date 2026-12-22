@@ -1,0 +1,18 @@
+FROM devlikeapro/waha:latest
+
+WORKDIR /app
+
+# Expose WAA port
+EXPOSE 3000
+
+# Set environment defaults (Render will override these via env vars)
+ENV WAHA_DEFAULT_ENGINE=NOWEB
+ENV WAHA_DASHBOARD_USERNAME=admin
+ENV WAHA_DASHBOARD_PASSWORD=codezap
+
+# Create data directory for WhatsApp sessions
+RUN mkdir -p /app/.sessions
+
+# Start WHAW with instance name "codezap"
+# --cache-dir is important for persisting sessions
+CMD ["waha", "--instance", "codezap", "--cache-dir", "/app/.sessions"]

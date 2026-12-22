@@ -1,0 +1,72 @@
+version: "3.8"
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    ports:
+      - "3334:3334"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=${DATABASE_URL}
+      - REDIS_URL=${REDIS_URL}
+      - JWT_SECRET=Jv9#mK2pL8xQ7wR4tU1vF5yD6sA0cE3iN8oP
+      - API_PUBLIC_URL=http://localhost:3334
+      - WEB_PUBLIC_URL=http://localhost:5173
+      - WAHA_BASE_URL=http://localhost:3000
+      - WAHA_API_KEY=waha-production-secret-key-123
+      - WAHA_WEBHOOK_SECRET=wh-secret-prod-2026-min-16-chars
+      - WEB_PUBLIC_URL=http://localhost:5173
+    depends_on:
+      - waha
+      - redis
+      - postgres
+
+  waha:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.waa
+    ports:
+      - "3000:3000"
+    environment:
+      - WAHA_API_KEY=waha-production-secret-key-123
+      - WAHA_WEBHOOK_SECRET=wh-secret-prod-2026-min-16-chars
+      - WAHA_DEFAULT_ENGINE=NOWEB
+      - WAHA_DASHBOARD_USERNAME=admin
+      - WAHA_DASHBOARD_PASSWORD=codezap
+    volumes:
+      - codezap-waha:/app/.sessions
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      - POSTGRES_USER=codezap
+      - POSTGRES_PASSWORD=32c2390671e5bd52e34f421a
+      - POSTGRES_DB=codezap
+    ports:
+      - "5433:5432"
+    volumes:
+      - codezap-postgres:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6380:6379"
+    volumes:
+      - codezap-redis:/data
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.web
+    ports:
+      - "5173:80"
+    environment:
+      - VITE_API_URL=http://localhost:3334
+
+volumes:
+  codezap-waha:
+  codezap-postgres:
+  codezap-redis:
