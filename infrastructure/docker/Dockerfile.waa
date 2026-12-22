@@ -6,13 +6,12 @@ WORKDIR /app
 EXPOSE 3000
 
 # Set environment defaults (Render will override these via env vars)
-ENV WAHA_DEFAULT_ENGINE=NOWEB
-ENV WAHA_DASHBOARD_USERNAME=admin
-ENV WAHA_DASHBOARD_PASSWORD=codezap
+# DO NOT set CMD here - let the base image's entrypoint handle it
+# The base image's default CMD will start waha properly
 
-# Create data directory for WhatsApp sessions
+# Create data directory for WhatsApp sessions (optional, base image may handle this)
 RUN mkdir -p /app/.sessions
 
-# Start WHAW with instance name "codezap"
-# --cache-dir is important for persisting sessions
-CMD ["waha", "--instance", "codezap", "--cache-dir", "/app/.sessions"]
+# Note: Do not set CMD; let the base image's entrypoint start waha
+# If you need to pass arguments, use ENTRYPOINT instead, but for simplicity
+# just let the base image handle it entirely.
